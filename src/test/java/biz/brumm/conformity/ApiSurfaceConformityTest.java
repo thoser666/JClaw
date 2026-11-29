@@ -100,6 +100,15 @@ class ApiSurfaceConformityTest {
             "POST /api/v1/backup/restore",
             "POST /api/v1/media/tts",
             "POST /api/v1/media/stt",
+            // VoiceCallController (P4-14)
+            "POST /api/v1/voice/personas",
+            "GET /api/v1/voice/personas",
+            "GET /api/v1/voice/personas/{id}",
+            "POST /api/v1/voice/calls",
+            "GET /api/v1/voice/calls/{id}",
+            "GET /api/v1/voice/calls",
+            "POST /api/v1/voice/calls/{id}/turn",
+            "DELETE /api/v1/voice/calls/{id}",
             // VersionController (P4-16)
             "GET /api/version",
             // AuthRestController
