@@ -101,7 +101,7 @@ OpenClaw-Kernfeature: Nachrichten von/nach externen Plattformen.
 | P4-11 | Browser-Steuerung | **Neu:** Browser-Steuerung ohne laufendes Gateway (Chrome-Extension weckt lokales Relay, 2026.8.2) + Browser-/Computer-Use-Tooling | ðŸŸ¡ | â¬œ |
 | P4-12 | Computer Use | **Neu:** Bildschirm-/Interface-Steuerung auf Desktop-Ebene | ðŸŸ¢ | â¬œ |
 | P4-13 | Talk (Realtime-Voice) | **Neu:** Browser-basiertes Talk: Mikrofon-Permission, geordnete Turns, Interruption-Recovery (OpenAI WebRTC / Google Live, 2026.8.1/8.2) | ðŸŸ¢ | â¬œ |
-| P4-14 | Voice Calls & TTS-Personas | **Neu:** Call-Turn-Taking, TTS-Personas via SecretRefs, Multilinguale Auto-Sprach-Erkennung (2026.8.2) | ðŸŸ¢ | â¬œ |
+| P4-14 | Voice Calls & TTS-Personas | **Neu:** Call-Turn-Taking, TTS-Personas via SecretRefs, Multilinguale Auto-Sprach-Erkennung (2026.8.2) | ðŸŸ¢ Umgesetzt: TtsPersona-Modell (Name/Stimme/Sprache/Format/SecretRef), VoiceCall-Modell mit Call-Turn-Taking (RINGING/ACTIVE/ENDED/FAILED, caller-zu-callee), VoiceCallService (Call-Erstellung, Turn-Wechsel mit TTS-Synthese ueber MediaProvider, Call-Beenden), VoiceCallController (POST/GET/DELETE /api/v1/voice/personas, POST/GET/DELETE /api/v1/voice/calls, POST /api/v1/voice/calls/{id}/turn), SecretStore-Port, ApiSurface-Deklaration. Spiegel-Test 1055-1073 gruen. | ✅ |
 
 ## Thema G â€” Multi-Agent & Orchestrierung
 
