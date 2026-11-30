@@ -109,6 +109,15 @@ class ApiSurfaceConformityTest {
             "GET /api/v1/voice/calls",
             "POST /api/v1/voice/calls/{id}/turn",
             "DELETE /api/v1/voice/calls/{id}",
+            // TalkController (P4-13)
+            "POST /api/v1/talk/sessions",
+            "GET /api/v1/talk/sessions/{id}",
+            "GET /api/v1/talk/sessions",
+            "POST /api/v1/talk/sessions/{id}/mic",
+            "POST /api/v1/talk/sessions/{id}/turn",
+            "POST /api/v1/talk/sessions/{id}/interrupt",
+            "POST /api/v1/talk/sessions/{id}/recover",
+            "DELETE /api/v1/talk/sessions/{id}",
             // PromptCacheController (P4-17)
             "GET /api/v1/promptcache",
             "GET /api/v1/promptcache/{sessionId}",
