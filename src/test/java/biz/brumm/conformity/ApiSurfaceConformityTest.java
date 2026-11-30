@@ -109,6 +109,14 @@ class ApiSurfaceConformityTest {
             "GET /api/v1/voice/calls",
             "POST /api/v1/voice/calls/{id}/turn",
             "DELETE /api/v1/voice/calls/{id}",
+            // PromptCacheController (P4-17)
+            "GET /api/v1/promptcache",
+            "GET /api/v1/promptcache/{sessionId}",
+            "POST /api/v1/promptcache/{sessionId}",
+            "DELETE /api/v1/promptcache/{sessionId}",
+            "POST /api/v1/promptcache/prewarm",
+            "POST /api/v1/promptcache/clear",
+            "GET /api/v1/promptcache/sessions",
             // VersionController (P4-16)
             "GET /api/version",
             // AuthRestController
