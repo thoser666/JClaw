@@ -1,0 +1,91 @@
+name: "OpenClaw Monitor — Roadmap & Parity-Liste"
+
+# Prüft wöchentlich (und manuell per workflow_dispatch) auf neue OpenClaw-Versionen
+# und Community-Feature-Requests und trägt relevante Neuerungen als P-Items in die
+# Paritäts-Roadmap (docs/parity-roadmap.md) ein. Die zuletzt geprüfte Version wird
+# in .github/state/openclaw-last-checked.txt persistiert (auto-commit).
+on:
+  schedule:
+    # Jeden Dienstag 09:00 UTC (nach dem Haupt-Monitor am Montag)
+    - cron: "0 9 * * 2"
+  workflow_dispatch:
+    inputs:
+      scan_days:
+        description: "Community-Scan-Fenster in Tagen"
+        required: false
+        default: "7"
+        type: number
+      next_id:
+        description: "Nächste freie P-ID (z. B. P4-18)"
+        required: false
+        default: "P4-18"
+        type: string
+
+permissions:
+  contents: write
+  issues: write
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@v5
+
+    # gh + jq + curl sind auf ubuntu-latest vorinstalliert.
+
+    - name: Run OpenClaw roadmap monitor script
+      id: monitor
+      env:
+        GH_TOKEN: "${{ github.token }}"
+        UPSTREAM: "openclaw/openclaw"
+        STATE_FILE: ".github/state/openclaw-last-checked.txt"
+        ROADMAP_FILE: "docs/parity-roadmap.md"
+        COMPAT_FILE: "docs/openclaw-compat.md"
+        SCAN_DAYS: "${{ inputs.scan_days || '7' }}"
+        NEXT_ID: "${{ inputs.next_id || 'P4-18' }}"
+      run: |
+        bash .github/scripts/openclaw-monitor-roadmap.sh | tee /tmp/openclaw-monitor-roadmap.log
+        # NEWS_DETECTED / TITLE / BODY_FILE aus der letzten Zeilenausgabe übernehmen
+        NEWS_DETECTED="$(grep -E '^NEWS_DETECTED=' /tmp/openclaw-monitor-roadmap.log | tail -1 | cut -d= -f2)"
+        TITLE="$(grep -E '^TITLE=' /tmp/openclaw-monitor-roadmap.log | tail -1 | cut -d= -f2-)"
+        BODY_FILE="$(grep -E '^BODY_FILE=' /tmp/openclaw-monitor-roadmap.log | tail -1 | cut -d= -f2-)"
+        echo "NEWS_DETECTED=$NEWS_DETECTED" >> "$GITHUB_OUTPUT"
+        echo "TITLE=$TITLE" >> "$GITHUB_OUTPUT"
+        echo "BODY_FILE=$BODY_FILE" >> "$GITHUB_OUTPUT"
+
+    # Bei neuen Features ein Issue anlegen (Triage für manuelle Roadmap-Entscheidung).
+    - name: Create / update tracking issue
+      if: steps.monitor.outputs.NEWS_DETECTED == '1'
+      env:
+        GH_TOKEN: "${{ github.token }}"
+        TITLE: "${{ steps.monitor.outputs.TITLE }}"
+      run: |
+        gh label create "openclaw-monitor" --description "OpenClaw-Monitor: neue P-Items für Roadmap" --color "5319e7" 2>/dev/null || true
+        EXISTING="$(
+          gh issue list --state open --search "in:title \"OpenClaw\" \"Roadmap-Sync\"" \
+            --json number,title --jq '.[0].number' 2>/dev/null || true
+        )"
+        if [ -n "$EXISTING" ]; then
+          gh issue close "$EXISTING" --reason completed
+        fi
+        gh issue create \
+          --title "$TITLE" \
+          --body "Neue OpenClaw-Features/Community-Wünsche wurden als P-Items in docs/parity-roadmap.md eingetragen. Bitte prüfen und priorisieren." \
+          --label "openclaw-monitor"
+
+    # STATE-Datei (zuletzt geprüfte Version) committen, falls geändert.
+    - name: Commit updated state and roadmap
+      env:
+        GH_TOKEN: "${{ github.token }}"
+      run: |
+        git config user.name "github-actions[bot]"
+        git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+        git add .github/state/openclaw-last-checked.txt docs/parity-roadmap.md
+        if ! git diff --cached --quiet; then
+          git commit -m "chore(monitor): OpenClaw-Roadmap-Sync"
+          git push
+        else
+          echo "STATE/Roadmap unverändert – kein Commit nötig."
+        fi
