@@ -118,6 +118,15 @@ class ApiSurfaceConformityTest {
             "POST /api/v1/talk/sessions/{id}/interrupt",
             "POST /api/v1/talk/sessions/{id}/recover",
             "DELETE /api/v1/talk/sessions/{id}",
+            // BrowserRelayController (P4-11)
+            "POST /api/v1/browser/relays",
+            "GET /api/v1/browser/relays",
+            "GET /api/v1/browser/relays/{id}",
+            "POST /api/v1/browser/relays/{id}/heartbeat",
+            "DELETE /api/v1/browser/relays/{id}",
+            "POST /api/v1/browser/relays/{id}/commands",
+            "GET /api/v1/browser/relays/{id}/commands/next",
+            "POST /api/v1/browser/commands/{id}/result",
             // PromptCacheController (P4-17)
             "GET /api/v1/promptcache",
             "GET /api/v1/promptcache/{sessionId}",

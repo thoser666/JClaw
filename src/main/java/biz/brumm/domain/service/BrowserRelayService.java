@@ -1,0 +1,211 @@
+package biz.brumm.domain.service;
+
+import biz.brumm.domain.model.BrowserCommand;
+import biz.brumm.domain.model.BrowserRelay;
+import biz.brumm.domain.port.out.BrowserRelayPort;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Service;
+
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.UUID;
+
+/**
+ * Service für die Browser-Steuerung (P4-11).
+ * <p>
+ * Verwaltet verbundene Browser-Relays (Chrome-Extensions) und die
+ * Befehls-Warteschlange Gateway ↔ Browser. Eine Extension meldet sich per
+ * Heartbeat an, holt Befehle ab und sendet Ergebnisse zurück. So kann das
+ * Gateway den Browser steuern, ohne selbst laufen zu müssen — die
+ * Extension weckt das lokale Relay bei Bedarf.
+ *
+ * <p>Der Service ist reiner Zustands- und Koordinations-Layer ohne externe
+ * Abhängigkeit; die eigentliche WebSocket-/HTTP-Verbindung zur Extension
+ * wird durch den zugehörigen Controller/WebSocket-Handler realisiert.
+ */
+@Service
+public class BrowserRelayService {
+
+    private static final Logger log = LoggerFactory.getLogger(BrowserRelayService.class);
+
+    private final BrowserRelayPort relayPort;
+
+    private final Map<String, BrowserRelay> relays = new ConcurrentHashMap<>();
+    private final Map<String, List<BrowserCommand>> commandQueues = new ConcurrentHashMap<>();
+
+    public BrowserRelayService(BrowserRelayPort relayPort) {
+        this.relayPort = relayPort;
+    }
+
+    /* ---------- Relay-Verwaltung ---------- */
+
+    /**
+     * Registriert ein neues Relay oder aktualisiert ein vorhandenes.
+     * Ein neu registriertes Relay startet im Status CONNECTED.
+     */
+    public BrowserRelay registerRelay(String relayId, String extensionId) {
+        BrowserRelay existing = relays.get(relayId);
+        BrowserRelay relay;
+        if (existing == null) {
+            relay = new BrowserRelay(relayId, extensionId,
+                    BrowserRelay.Status.CONNECTED, Instant.now(), 0, Instant.now());
+        } else {
+            relay = new BrowserRelay(relayId, extensionId,
+                    BrowserRelay.Status.CONNECTED, Instant.now(),
+                    existing.pendingCommands(), existing.createdAt());
+        }
+        relays.put(relayId, relay);
+        relayPort.registerRelay(relay);
+        log.info("Browser-Relay registriert: {} (extension={})", relayId, extensionId);
+        return relay;
+    }
+
+    /**
+     * @return das Relay zur ID oder {@code null}
+     */
+    public BrowserRelay getRelay(String relayId) {
+        return relays.get(relayId);
+    }
+
+    /**
+     * @return alle verbundenen Relays
+     */
+    public List<BrowserRelay> listRelays() {
+        return new ArrayList<>(relays.values());
+    }
+
+    /**
+     * Aktualisiert den Heartbeat eines Relays (wird per WebSocket/HTTP gerufen).
+     */
+    public BrowserRelay heartbeat(String relayId) {
+        BrowserRelay relay = relays.get(relayId);
+        if (relay == null) {
+            throw new IllegalArgumentException("Relay nicht gefunden: " + relayId);
+        }
+        BrowserRelay updated = relay.withHeartbeat();
+        relays.put(relayId, updated);
+        relayPort.registerRelay(updated);
+        return updated;
+    }
+
+    /**
+     * Markiert ein Relay als getrennt.
+     */
+    public BrowserRelay disconnect(String relayId) {
+        BrowserRelay relay = relays.get(relayId);
+        if (relay == null) {
+            throw new IllegalArgumentException("Relay nicht gefunden: " + relayId);
+        }
+        BrowserRelay updated = new BrowserRelay(relayId, relay.extensionId(),
+                BrowserRelay.Status.DISCONNECTED, relay.lastHeartbeat(),
+                relay.pendingCommands(), relay.createdAt());
+        relays.put(relayId, updated);
+        relayPort.registerRelay(updated);
+        log.info("Browser-Relay getrennt: {}", relayId);
+        return updated;
+    }
+
+    /* ---------- Befehls-Warteschlange ---------- */
+
+    /**
+     * Erstellt einen Befehl für ein Relay und stellt ihn in die Warteschlange.
+     *
+     * @param relayId Ziel-Relay-ID
+     * @param action  Aktion (z. B. "openUrl", "clickElement", "readPage")
+     * @param payload JSON-Payload
+     * @return der erstellte Befehl
+     */
+    public BrowserCommand enqueueCommand(String relayId, String action, String payload) {
+        BrowserRelay relay = relays.get(relayId);
+        if (relay == null) {
+            throw new IllegalArgumentException("Relay nicht gefunden: " + relayId);
+        }
+        BrowserCommand command = new BrowserCommand(
+                UUID.randomUUID().toString(), relayId, action, payload,
+                BrowserCommand.Status.PENDING, Instant.now(), "");
+        commandQueues.computeIfAbsent(relayId, k -> new ArrayList<>()).add(command);
+        relays.put(relayId, relay.withCommandAdded());
+        relayPort.enqueueCommand(command);
+        log.debug("Befehl enqueued für Relay {}: {} {}", relayId, action, payload);
+        return command;
+    }
+
+    /**
+     * Liefert den nächsten ausstehenden Befehl für ein Relay und entfernt
+     * ihn aus der Warteschlange. Wird vom Relay per Polling/WebSocket abgerufen.
+     */
+    public BrowserCommand popCommand(String relayId) {
+        List<BrowserCommand> queue = commandQueues.get(relayId);
+        if (queue == null || queue.isEmpty()) {
+            return null;
+        }
+        BrowserCommand command = queue.remove(0);
+        BrowserCommand sent = command.withStatus(BrowserCommand.Status.SENT);
+        commandQueues.put(relayId, queue);
+        relays.put(relayId, relayWithDecremented(relayId));
+        relayPort.enqueueCommand(sent);
+        log.debug("Befehl poped für Relay {}: {}", relayId, command.id());
+        return sent;
+    }
+
+    /**
+     * Empfängt das Ergebnis eines Befehls vom Relay und aktualisiert den
+     * Befehls-Status.
+     */
+    public BrowserCommand receiveResult(String commandId, BrowserCommand.Status status, String result) {
+        for (List<BrowserCommand> queue : commandQueues.values()) {
+            for (int i = 0; i < queue.size(); i++) {
+                BrowserCommand cmd = queue.get(i);
+                if (cmd.id().equals(commandId)) {
+                    BrowserCommand updated = cmd.withStatus(status).withResult(result);
+                    queue.set(i, updated);
+                    relayPort.updateCommandStatus(commandId, status, result);
+                    log.debug("Befehl-Ergebnis empfangen: {} -> {} {}", commandId, status, result);
+                    return updated;
+                }
+            }
+        }
+        throw new IllegalArgumentException("Befehl nicht gefunden: " + commandId);
+    }
+
+    /**
+     * @return alle ausstehenden Befehle eines Relays
+     */
+    public List<BrowserCommand> pendingCommands(String relayId) {
+        List<BrowserCommand> queue = commandQueues.get(relayId);
+        if (queue == null) {
+            return List.of();
+        }
+        return new ArrayList<>(queue);
+    }
+
+    /**
+     * @return Anzahl der verbundenen Relays
+     */
+    public int relayCount() {
+        return relays.size();
+    }
+
+    /**
+     * @return Anzahl aller ausstehenden Befehle
+     */
+    public int pendingCommandCount() {
+        return commandQueues.values().stream().mapToInt(List::size).sum();
+    }
+
+    /* ---------- Hilfen ---------- */
+
+    private BrowserRelay relayWithDecremented(String relayId) {
+        BrowserRelay relay = relays.get(relayId);
+        if (relay == null) {
+            return null;
+        }
+        BrowserRelay updated = relay.withCommandRemoved();
+        relays.put(relayId, updated);
+        return updated;
+    }
+}
