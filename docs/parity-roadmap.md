@@ -23,7 +23,7 @@ Hexagonale Basis; alles âœ…. Kapselt den Kern-Agenten: Skills, Kern-Tools, M
 
 | ID | Baustein | Beschreibung | PrioritÃ¤t | Status |
 |---|---|---|---|---|
-| P0-01 | Skill-Loader | `SKILL.md`-Format (YAML-Frontmatter) aus `jclaw.agent.skills.dir` laden, sortieren, Ã¼berspringen ungÃ¼ltiger Ordner | ðŸ”´ | âœ… |
+| P0-01 | Skill-Loader | `SKILL.md`-Format (YAML-Frontmatter) aus `jclaw.agent.skills.dir` laden, sortieren, Ã¼berspringen ungÃ¼ltiger Ordner | ðŸ”´ | ✅ |
 | P0-02 | Skill-Injektion | Aktivierte Skills per `jclaw.agent.skills.enabled` (Deny-by-Default) in den System-Prompt injizieren | ðŸ”´ | âœ… |
 | P0-03 | Kern-Tool: Rechner | `calculate` mit eigenem sicheren Ausdrucks-Parser | ðŸ”´ | âœ… |
 | P0-04 | Kern-Tool: Datum/Zeit | `getCurrentDateTime` mit optionaler Zeitzone | ðŸŸ¡ | âœ… |
