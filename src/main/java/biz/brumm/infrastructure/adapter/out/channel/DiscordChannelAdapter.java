@@ -416,8 +416,10 @@ public class DiscordChannelAdapter implements ChannelMediaAdapter {
         private final InboundMessageHandler handler;
         private final String token;
         private final String intents;
+        private final Object identifyLock = new Object();
         private volatile SessionHandle handle;
-        private volatile boolean identified;
+        private boolean helloReceived;
+        private boolean identifySent;
 
         SocketClient(Channel channel, InboundMessageHandler handler, String token, String intents) {
             this.channel = channel;
@@ -426,17 +428,38 @@ public class DiscordChannelAdapter implements ChannelMediaAdapter {
             this.intents = intents;
         }
 
+        /**
+         * Bindet den Socket-Handle und holt ein Identify nach, falls der Hello-Frame bereits
+         * eingetroffen ist: der WebSocket-Client liefert Frames aus einem eigenen Thread, sie
+         * können der Zuweisung des Handles vorauslaufen.
+         */
         void attach(SessionHandle handle) {
             this.handle = handle;
+            sendIdentifyIfDue();
         }
 
         @Override
         public void onMessage(String rawMessage) {
-            if (!identified && rawMessage.contains("\"op\":10")) {
-                identified = true;
-                identify();
+            if (rawMessage.contains("\"op\":10")) {
+                synchronized (identifyLock) {
+                    helloReceived = true;
+                }
+                sendIdentifyIfDue();
             }
             handleSocketMessage(channel, handler, this, rawMessage);
+        }
+
+        /** Sendet op 2 genau einmal — unabhängig davon, ob der Hello-Frame vor oder nach dem Attach eintrifft. */
+        private void sendIdentifyIfDue() {
+            SessionHandle target;
+            synchronized (identifyLock) {
+                if (!helloReceived || identifySent || handle == null) {
+                    return;
+                }
+                identifySent = true;
+                target = handle;
+            }
+            sendIdentify(target);
         }
 
         @Override
@@ -444,16 +467,13 @@ public class DiscordChannelAdapter implements ChannelMediaAdapter {
             log.info("Discord-Gateway fuer Channel '{}' geschlossen.", channel.name());
         }
 
-        private void identify() {
-            if (handle == null) {
-                return;
-            }
+        private void sendIdentify(SessionHandle target) {
             String properties = "{\"os\":\"jclaw\",\"browser\":\"jclaw\",\"device\":\"jclaw\"}";
             String identity = "{\"op\":2,\"d\":{\"token\":" + jsonQuote(token)
                     + ",\"intents\":" + intents
                     + ",\"properties\":" + properties + "}}";
             try {
-                handle.send(identity);
+                target.send(identity);
             } catch (Exception e) {
                 log.warn("Discord-Identify konnte nicht gesendet werden: {}", e.getMessage());
             }

@@ -6,6 +6,7 @@ import biz.brumm.domain.model.ChannelType;
 import biz.brumm.domain.model.MessageDirection;
 import biz.brumm.domain.port.out.ChannelAdapter;
 import biz.brumm.infrastructure.adapter.out.channel.DiscordChannelAdapter.SessionHandle;
+import biz.brumm.infrastructure.adapter.out.channel.DiscordChannelAdapter.SocketMessageHandler;
 import biz.brumm.infrastructure.adapter.out.channel.DiscordChannelAdapter.WebSocketConnector;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
@@ -156,10 +157,12 @@ class DiscordChannelAdapterTest {
                 base -> {
                     Channel ch = channel(base);
                     AtomicReference<ChannelMessage> received = new AtomicReference<>();
+                    AtomicReference<SocketMessageHandler> client = new AtomicReference<>();
                     List<String> sent = new ArrayList<>();
 
                     WebSocketConnector connector = (url, handler) -> {
-                        SessionHandle fakeHandle = new SessionHandle() {
+                        client.set(handler);
+                        return new SessionHandle() {
                             @Override
                             public void send(String rawMessage) throws Exception {
                                 sent.add(rawMessage);
@@ -169,21 +172,14 @@ class DiscordChannelAdapterTest {
                             public void close() throws Exception {
                             }
                         };
-                        new Thread(() -> {
-                            handler.onMessage(hello);
-                            handler.onMessage(create);
-                        }).start();
-                        return fakeHandle;
                     };
                     DiscordChannelAdapter adapter =
                             new DiscordChannelAdapter(HttpClient.newHttpClient(), new ObjectMapper(), connector);
 
                     adapter.startReceiving(ch, received::set);
-
-                    long deadline = System.currentTimeMillis() + 3000;
-                    while (received.get() == null && System.currentTimeMillis() < deadline) {
-                        Thread.sleep(20);
-                    }
+                    // Frames deterministisch nach dem Attach des Handles zustellen — kein Thread, kein Timing.
+                    client.get().onMessage(hello);
+                    client.get().onMessage(create);
                     adapter.stopReceiving(ch);
 
                     assertThat(received.get().content()).isEqualTo("Hallo von Discord");
@@ -206,10 +202,12 @@ class DiscordChannelAdapterTest {
                 base -> {
                     Channel ch = channel(base);
                     AtomicReference<ChannelMessage> received = new AtomicReference<>();
+                    AtomicReference<SocketMessageHandler> client = new AtomicReference<>();
                     List<String> sent = new ArrayList<>();
 
                     WebSocketConnector connector = (url, handler) -> {
-                        SessionHandle fakeHandle = new SessionHandle() {
+                        client.set(handler);
+                        return new SessionHandle() {
                             @Override
                             public void send(String rawMessage) throws Exception {
                                 sent.add(rawMessage);
@@ -219,25 +217,51 @@ class DiscordChannelAdapterTest {
                             public void close() throws Exception {
                             }
                         };
-                        new Thread(() -> {
-                            handler.onMessage(hello);
-                            handler.onMessage(heartbeat);
-                        }).start();
-                        return fakeHandle;
                     };
                     DiscordChannelAdapter adapter =
                             new DiscordChannelAdapter(HttpClient.newHttpClient(), new ObjectMapper(), connector);
 
                     adapter.startReceiving(ch, received::set);
-
-                    long deadline = System.currentTimeMillis() + 3000;
-                    while (sent.stream().noneMatch(m -> m.contains("\"op\":1,\"d\":null"))
-                            && System.currentTimeMillis() < deadline) {
-                        Thread.sleep(20);
-                    }
+                    // Heartbeat-Anfrage (op 1) synchron zustellen statt per Poll-Schleife.
+                    client.get().onMessage(hello);
+                    client.get().onMessage(heartbeat);
                     adapter.stopReceiving(ch);
 
                     assertThat(sent.stream().anyMatch(m -> m.equals("{\"op\":1,\"d\":null}"))).isTrue();
+                });
+    }
+
+    @Test
+    void helloBeforeAttachStillSendsIdentify() throws Exception {
+        String hello = "{\"op\":10,\"d\":{\"heartbeat_interval\":41250}}";
+
+        withServer(exchange -> respond(exchange, 200, "{\"url\":\"wss://gateway.discord.gg\"}"),
+                base -> {
+                    Channel ch = channel(base);
+                    List<String> sent = new ArrayList<>();
+
+                    // Der Connector liefert den Hello-Frame, bevor der Adapter den Handle bindet —
+                    // genau die Reihenfolge, in der das Identify früher verloren ging.
+                    WebSocketConnector connector = (url, handler) -> {
+                        handler.onMessage(hello);
+                        return new SessionHandle() {
+                            @Override
+                            public void send(String rawMessage) throws Exception {
+                                sent.add(rawMessage);
+                            }
+
+                            @Override
+                            public void close() throws Exception {
+                            }
+                        };
+                    };
+                    DiscordChannelAdapter adapter =
+                            new DiscordChannelAdapter(HttpClient.newHttpClient(), new ObjectMapper(), connector);
+
+                    adapter.startReceiving(ch, message -> { });
+                    adapter.stopReceiving(ch);
+
+                    assertThat(sent.stream().anyMatch(m -> m.contains("\"op\":2"))).isTrue();
                 });
     }
 

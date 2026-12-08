@@ -28,6 +28,8 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -345,6 +347,8 @@ public class SlackChannelAdapter implements ChannelAdapter {
     private final class SocketClient implements SocketMessageHandler {
         private final Channel channel;
         private final InboundMessageHandler handler;
+        private final Object ackLock = new Object();
+        private final List<String> pendingAcks = new ArrayList<>();
         private volatile SessionHandle handle;
 
         SocketClient(Channel channel, InboundMessageHandler handler) {
@@ -352,8 +356,21 @@ public class SlackChannelAdapter implements ChannelAdapter {
             this.handler = handler;
         }
 
+        /**
+         * Bindet den Socket-Handle und reicht Acks nach, die vor dem Attach eingetroffen sind:
+         * der WebSocket-Client liefert Envelopes aus einem eigenen Thread, sie können der
+         * Zuweisung des Handles vorauslaufen.
+         */
         void attach(SessionHandle handle) {
-            this.handle = handle;
+            List<String> flush;
+            synchronized (ackLock) {
+                this.handle = handle;
+                flush = new ArrayList<>(pendingAcks);
+                pendingAcks.clear();
+            }
+            for (String ack : flush) {
+                sendRaw(handle, ack);
+            }
         }
 
         @Override
@@ -367,13 +384,24 @@ public class SlackChannelAdapter implements ChannelAdapter {
         }
 
         void sendAck(String envelopeId) {
-            if (handle != null) {
-                String ack = "{\"envelope_id\":" + jsonQuote(envelopeId) + "}";
-                try {
-                    handle.send(ack);
-                } catch (Exception e) {
-                    log.warn("Slack-Ack konnte nicht gesendet werden: {}", e.getMessage());
+            String ack = "{\"envelope_id\":" + jsonQuote(envelopeId) + "}";
+            SessionHandle target;
+            synchronized (ackLock) {
+                target = handle;
+                if (target == null) {
+                    // Envelope kam vor dem Attach: Ack nachreichen, sobald der Handle gebunden ist.
+                    pendingAcks.add(ack);
+                    return;
                 }
+            }
+            sendRaw(target, ack);
+        }
+
+        private void sendRaw(SessionHandle target, String rawMessage) {
+            try {
+                target.send(rawMessage);
+            } catch (Exception e) {
+                log.warn("Slack-Ack konnte nicht gesendet werden: {}", e.getMessage());
             }
         }
     }
