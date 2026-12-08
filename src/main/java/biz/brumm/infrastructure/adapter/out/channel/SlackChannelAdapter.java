@@ -28,7 +28,9 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Deque;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
@@ -58,6 +60,9 @@ public class SlackChannelAdapter implements ChannelAdapter {
     private static final String DEFAULT_BASE_URL = "https://slack.com/api";
     private static final String CONFIG_TOKEN = "token";
     private static final String CONFIG_BASE_URL = "baseUrl";
+
+    /** Obergrenze für Acks, die auf den Attach des Socket-Handles warten (ältere sind wertlos). */
+    static final int MAX_PENDING_ACKS = 100;
 
     private final HttpClient httpClient;
     private final ObjectMapper objectMapper;
@@ -348,7 +353,7 @@ public class SlackChannelAdapter implements ChannelAdapter {
         private final Channel channel;
         private final InboundMessageHandler handler;
         private final Object ackLock = new Object();
-        private final List<String> pendingAcks = new ArrayList<>();
+        private final Deque<String> pendingAcks = new ArrayDeque<>();
         private volatile SessionHandle handle;
 
         SocketClient(Channel channel, InboundMessageHandler handler) {
@@ -390,7 +395,14 @@ public class SlackChannelAdapter implements ChannelAdapter {
                 target = handle;
                 if (target == null) {
                     // Envelope kam vor dem Attach: Ack nachreichen, sobald der Handle gebunden ist.
-                    pendingAcks.add(ack);
+                    pendingAcks.addLast(ack);
+                    // Der Backlog ist begrenzt: Slack erwartet den Ack binnen Sekunden, ein alter Ack
+                    // ist wertlos — bei Überlauf fällt deshalb der älteste weg.
+                    if (pendingAcks.size() > MAX_PENDING_ACKS) {
+                        pendingAcks.pollFirst();
+                        log.warn("Slack-Ack-Backlog fuer Channel '{}' voll ({}), aeltester Ack verworfen.",
+                                channel.name(), MAX_PENDING_ACKS);
+                    }
                     return;
                 }
             }

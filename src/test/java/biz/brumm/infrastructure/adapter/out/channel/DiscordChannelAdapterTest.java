@@ -22,6 +22,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
@@ -262,6 +263,51 @@ class DiscordChannelAdapterTest {
                     adapter.stopReceiving(ch);
 
                     assertThat(sent.stream().anyMatch(m -> m.contains("\"op\":2"))).isTrue();
+                });
+    }
+
+    @Test
+    void identifyIsRetriedAfterTransientSendFailure() throws Exception {
+        String hello = "{\"op\":10,\"d\":{\"heartbeat_interval\":41250}}";
+
+        withServer(exchange -> respond(exchange, 200, "{\"url\":\"wss://gateway.discord.gg\"}"),
+                base -> {
+                    Channel ch = channel(base);
+                    List<String> sent = new ArrayList<>();
+                    AtomicReference<SocketMessageHandler> client = new AtomicReference<>();
+                    AtomicInteger identifyAttempts = new AtomicInteger();
+
+                    // Der erste Identify-Versuch scheitert (transienter Sendefehler), danach klappt es.
+                    WebSocketConnector connector = (url, handler) -> {
+                        client.set(handler);
+                        return new SessionHandle() {
+                            @Override
+                            public void send(String rawMessage) {
+                                if (rawMessage.contains("\"op\":2") && identifyAttempts.incrementAndGet() == 1) {
+                                    throw new IllegalStateException("Verbindung gerade weg");
+                                }
+                                sent.add(rawMessage);
+                            }
+
+                            @Override
+                            public void close() {
+                            }
+                        };
+                    };
+                    DiscordChannelAdapter adapter =
+                            new DiscordChannelAdapter(HttpClient.newHttpClient(), new ObjectMapper(), connector);
+
+                    adapter.startReceiving(ch, message -> { });
+                    client.get().onMessage(hello);
+                    assertThat(identifyAttempts.get()).isEqualTo(1);
+                    assertThat(sent).noneMatch(m -> m.contains("\"op\":2"));
+
+                    // Der nächste Qualifizierungs-Anlass (hier ein weiterer Hello) wiederholt das Identify.
+                    client.get().onMessage(hello);
+                    adapter.stopReceiving(ch);
+
+                    assertThat(identifyAttempts.get()).isEqualTo(2);
+                    assertThat(sent).filteredOn(m -> m.contains("\"op\":2")).hasSize(1);
                 });
     }
 

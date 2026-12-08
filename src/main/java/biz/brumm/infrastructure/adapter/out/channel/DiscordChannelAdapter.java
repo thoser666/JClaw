@@ -449,17 +449,27 @@ public class DiscordChannelAdapter implements ChannelMediaAdapter {
             handleSocketMessage(channel, handler, this, rawMessage);
         }
 
-        /** Sendet op 2 genau einmal — unabhängig davon, ob der Hello-Frame vor oder nach dem Attach eintrifft. */
+        /**
+         * Sendet op 2 genau einmal — unabhängig davon, ob der Hello-Frame vor oder nach dem Attach
+         * eintrifft. Schlägt das Senden fehl, wird die Markierung zurückgenommen, damit der nächste
+         * Qualifizierungs-Anlass (erneuter Hello oder Attach) das Identify wiederholen kann.
+         */
         private void sendIdentifyIfDue() {
             SessionHandle target;
             synchronized (identifyLock) {
                 if (!helloReceived || identifySent || handle == null) {
                     return;
                 }
+                // Optimistisch markieren, damit attach() und onMessage() nicht doppelt identifizieren;
+                // bei einem transienten Sendefehler wird die Markierung unten zurückgenommen.
                 identifySent = true;
                 target = handle;
             }
-            sendIdentify(target);
+            if (!sendIdentify(target)) {
+                synchronized (identifyLock) {
+                    identifySent = false;
+                }
+            }
         }
 
         @Override
@@ -467,15 +477,17 @@ public class DiscordChannelAdapter implements ChannelMediaAdapter {
             log.info("Discord-Gateway fuer Channel '{}' geschlossen.", channel.name());
         }
 
-        private void sendIdentify(SessionHandle target) {
+        private boolean sendIdentify(SessionHandle target) {
             String properties = "{\"os\":\"jclaw\",\"browser\":\"jclaw\",\"device\":\"jclaw\"}";
             String identity = "{\"op\":2,\"d\":{\"token\":" + jsonQuote(token)
                     + ",\"intents\":" + intents
                     + ",\"properties\":" + properties + "}}";
             try {
                 target.send(identity);
+                return true;
             } catch (Exception e) {
                 log.warn("Discord-Identify konnte nicht gesendet werden: {}", e.getMessage());
+                return false;
             }
         }
 

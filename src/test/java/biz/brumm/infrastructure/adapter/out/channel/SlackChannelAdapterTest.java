@@ -227,6 +227,52 @@ class SlackChannelAdapterTest {
     }
 
     @Test
+    void ackBacklogIsBoundedAndDropsOldest() throws Exception {
+        withServer(exchange -> respond(exchange, 200,
+                "{\"ok\":true,\"url\":\"wss://wss-primary.slack.com/link/xyz\"}"),
+                base -> {
+                    Channel ch = channel(base);
+                    List<String> sent = new ArrayList<>();
+                    int overflow = 5;
+                    int total = SlackChannelAdapter.MAX_PENDING_ACKS + overflow;
+
+                    // Alle Envelopes treffen vor dem Attach ein — der Backlog läuft dadurch über.
+                    WebSocketConnector connector = (url, handler) -> {
+                        for (int i = 0; i < total; i++) {
+                            handler.onMessage(eventEnvelope("env-" + i, "evt-" + i));
+                        }
+                        return new SessionHandle() {
+                            @Override
+                            public void send(String rawMessage) {
+                                sent.add(rawMessage);
+                            }
+
+                            @Override
+                            public void close() {
+                            }
+                        };
+                    };
+                    SlackChannelAdapter adapter =
+                            new SlackChannelAdapter(HttpClient.newHttpClient(), new ObjectMapper(), connector);
+
+                    adapter.startReceiving(ch, message -> { });
+                    adapter.stopReceiving(ch);
+
+                    // Nur MAX_PENDING_ACKS Acks werden nachgereicht, und zwar die jüngsten.
+                    assertThat(sent).hasSize(SlackChannelAdapter.MAX_PENDING_ACKS);
+                    assertThat(sent.getFirst()).isEqualTo("{\"envelope_id\":\"env-" + overflow + "\"}");
+                    assertThat(sent.getLast()).isEqualTo("{\"envelope_id\":\"env-" + (total - 1) + "\"}");
+                });
+    }
+
+    private static String eventEnvelope(String envelopeId, String eventId) {
+        return "{\"envelope_id\":\"" + envelopeId + "\",\"type\":\"events_api\","
+                + "\"payload\":{\"type\":\"event_callback\",\"event_id\":\"" + eventId + "\","
+                + "\"event\":{\"type\":\"message\",\"user\":\"U123\",\"channel\":\"C456\","
+                + "\"text\":\"Hallo\",\"ts\":\"1700000000.000100\"}}}";
+    }
+
+    @Test
     void ignorableEnvelopeTypesAreSkipped() throws Exception {
         withServer(exchange -> respond(exchange, 200,
                 "{\"ok\":true,\"url\":\"wss://wss-primary.slack.com/link/xyz\"}"),
