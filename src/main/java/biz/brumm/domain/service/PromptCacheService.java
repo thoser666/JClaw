@@ -1,14 +1,24 @@
 package biz.brumm.domain.service;
 
 import biz.brumm.config.PromptCacheProperties;
+import biz.brumm.domain.model.CompactionResult;
+import biz.brumm.domain.model.ConversationMessage;
 import biz.brumm.domain.model.PromptCacheEntry;
+import biz.brumm.domain.port.out.ConversationStore;
 import biz.brumm.domain.port.out.PromptCachePort;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.ai.chat.messages.AssistantMessage;
+import org.springframework.ai.chat.messages.Message;
+import org.springframework.ai.chat.messages.SystemMessage;
+import org.springframework.ai.chat.messages.UserMessage;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Service;
 
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
 
 /**
  * Prompt-Cache-Service (P4-17 Prompt Caching).
@@ -28,14 +38,17 @@ public class PromptCacheService {
 
     private final PromptCacheProperties properties;
     private final ObjectProvider<biz.brumm.domain.service.CompactionService> compactionProvider;
+    private final ObjectProvider<ConversationStore> conversationStoreProvider;
     private final PromptCachePort cachePort;
 
     public PromptCacheService(PromptCacheProperties properties,
                               PromptCachePort cachePort,
-                              ObjectProvider<biz.brumm.domain.service.CompactionService> compactionProvider) {
+                              ObjectProvider<biz.brumm.domain.service.CompactionService> compactionProvider,
+                              ObjectProvider<ConversationStore> conversationStoreProvider) {
         this.properties = properties;
         this.cachePort = cachePort;
         this.compactionProvider = compactionProvider;
+        this.conversationStoreProvider = conversationStoreProvider;
     }
 
     /* ---------- Cache-Operationen ---------- */
@@ -107,8 +120,7 @@ public class PromptCacheService {
         if (!properties.enabled() || !properties.prewarmIdle()) {
             return 0;
         }
-        biz.brumm.domain.service.CompactionService compaction = compactionProvider.getIfAvailable();
-        if (compaction == null) {
+        if (compactionProvider.getIfAvailable() == null) {
             return 0;
         }
         Instant cutoff = Instant.now().minusSeconds(properties.prewarmInterval());
@@ -117,8 +129,9 @@ public class PromptCacheService {
             PromptCacheEntry entry = cachePort.get(sessionId);
             if (entry == null || entry.warmedAt().isBefore(cutoff)) {
                 try {
-                    compactionNeededAndCompact(sessionId);
-                    warmed++;
+                    if (compactSession(sessionId)) {
+                        warmed++;
+                    }
                 } catch (Exception e) {
                     log.warn("Prewarm für Session '{}' fehlgeschlagen: {}", sessionId, e.getMessage());
                 }
@@ -139,26 +152,71 @@ public class PromptCacheService {
      * @param maxTokens  Maximale Token-Kapazität des Kontext-Fensters
      * @return {@code true}, wenn Compaction ausgelöst wurde
      */
-    public boolean maybeAutoCompact(String sessionId, int currentTokens, int maxTokens) {
-        if (!properties.enabled() || maxTokens <= 0) {
+        public boolean maybeAutoCompact(String sessionId, int currentTokens, int maxTokens) {
+        if (!properties.enabled() || sessionId == null || sessionId.isBlank() || maxTokens <= 0) {
             return false;
         }
         double ratio = (double) currentTokens / maxTokens;
-        if (ratio >= properties.autoCompactRatio()) {
-            log.info("Auto-Compaction für Session '{}': {:.1f}% des Kontext-Fensters genutzt.",
-                    sessionId, ratio * 100);
-            compactionNeededAndCompact(sessionId);
-            return true;
+        if (ratio < properties.autoCompactRatio()) {
+            return false;
         }
-        return false;
+        log.info("Auto-Compaction für Session '{}': {}% des Kontext-Fensters genutzt.",
+                sessionId, Math.round(ratio * 100));
+        return compactSession(sessionId);
     }
 
-    private void compactionNeededAndCompact(String sessionId) {
-        biz.brumm.domain.service.CompactionService compaction = compactionProvider.getIfAvailable();
+    /**
+     * Komprimiert die gespeicherte Konversation einer Session und legt das Ergebnis als
+     * warmen Prompt in den Cache. Ohne Compaction-Service oder ohne gespeicherte Nachrichten
+     * ist das ein No-op.
+     *
+     * @return {@code true}, wenn tatsächlich komprimiert und der Cache aktualisiert wurde
+     */
+    private boolean compactSession(String sessionId) {
+        CompactionService compaction = compactionProvider.getIfAvailable();
         if (compaction == null) {
-            return;
+            log.debug("Auto-Compaction übersprungen: kein CompactionService verfügbar.");
+            return false;
         }
-        compaction.compact(java.util.List.of());
+        ConversationStore store = conversationStoreProvider.getIfAvailable();
+        if (store == null) {
+            log.debug("Auto-Compaction übersprungen: kein ConversationStore verfügbar.");
+            return false;
+        }
+        List<ConversationMessage> stored = store.findByContextId(sessionId);
+        if (stored == null || stored.isEmpty()) {
+            log.debug("Auto-Compaction übersprungen: keine Nachrichten für Session '{}'.", sessionId);
+            return false;
+        }
+        CompactionResult result;
+        try {
+            result = compaction.compact(toMessages(stored));
+        } catch (Exception e) {
+            log.warn("Auto-Compaction für Session '{}' fehlgeschlagen: {}", sessionId, e.getMessage());
+            return false;
+        }
+        if (result == null || result.compactedMessages() == null || result.compactedMessages().isEmpty()) {
+            log.debug("Auto-Compaction für Session '{}' lieferte kein Ergebnis.", sessionId);
+            return false;
+        }
+        put(sessionId, String.join("\n\n", result.compactedMessages()));
+        log.info("Auto-Compaction: Session '{}' komprimiert ({} entfernt, {} behalten).",
+                sessionId, result.messagesRemoved(), result.messagesRetained());
+        return true;
+    }
+
+    private static List<Message> toMessages(List<ConversationMessage> stored) {
+        List<Message> messages = new ArrayList<>(stored.size());
+        for (ConversationMessage message : stored) {
+            String role = message.role() == null ? "" : message.role().toUpperCase(Locale.ROOT);
+            String text = message.text() == null ? "" : message.text();
+            switch (role) {
+                case "SYSTEM" -> messages.add(new SystemMessage(text));
+                case "ASSISTANT" -> messages.add(new AssistantMessage(text));
+                default -> messages.add(new UserMessage(text));
+            }
+        }
+        return messages;
     }
 
     /* ---------- Hilfen ---------- */

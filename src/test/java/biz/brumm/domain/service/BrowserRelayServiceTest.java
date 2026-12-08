@@ -139,6 +139,25 @@ class BrowserRelayServiceTest {
     }
 
     @Test
+    void receiveResultAfterPopCompletesCommand() {
+        BrowserRelayService service = new BrowserRelayService(port());
+        service.registerRelay("r1", "ext-1");
+        BrowserCommand cmd = service.enqueueCommand("r1", "openUrl",
+                "{\"url\":\"https://example.com\"}");
+        BrowserCommand popped = service.popCommand("r1");
+        assertThat(popped.id()).isEqualTo(cmd.id());
+        assertThat(popped.status()).isEqualTo(BrowserCommand.Status.SENT);
+        assertThat(service.pendingCommandCount()).isEqualTo(0);
+
+        // Ergebnis muss auch nach dem Abholen (Befehl nicht mehr in der Queue) zuordenbar sein.
+        BrowserCommand completed = service.receiveResult(popped.id(),
+                BrowserCommand.Status.COMPLETED, "ok");
+
+        assertThat(completed.status()).isEqualTo(BrowserCommand.Status.COMPLETED);
+        assertThat(completed.result()).isEqualTo("ok");
+    }
+
+    @Test
     void receiveResultFailsOnUnknownCommand() {
         BrowserRelayService service = new BrowserRelayService(port());
         assertThrows(IllegalArgumentException.class,

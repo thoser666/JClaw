@@ -33,6 +33,8 @@ public class ComputerUseService {
 
     private final Map<String, ComputerUseSession> sessions = new ConcurrentHashMap<>();
     private final Map<String, List<ComputerUseCommand>> commandQueues = new ConcurrentHashMap<>();
+    /** Alle bekannten Befehle (auch bereits abgeholte), damit Ergebnisse nach dem Pop zuordenbar bleiben. */
+    private final Map<String, ComputerUseCommand> commandsById = new ConcurrentHashMap<>();
     private final Map<String, Screenshot> screenshots = new ConcurrentHashMap<>();
 
     public ComputerUseService(ComputerUsePort computerUsePort) {
@@ -160,6 +162,7 @@ public class ComputerUseService {
         }
         ComputerUseCommand command = queue.remove(0);
         ComputerUseCommand sent = command.withStatus(ComputerUseCommand.Status.SENT);
+        commandsById.put(sent.id(), sent);
         commandQueues.put(sessionId, queue);
         log.debug("Befehl poped für Session {}: {}", sessionId, command.id());
         return sent;
@@ -169,18 +172,24 @@ public class ComputerUseService {
      * Empfängt das Ergebnis eines Befehls vom Adapter und aktualisiert den Status.
      */
     public ComputerUseCommand receiveResult(String commandId, ComputerUseCommand.Status status, String result) {
-        for (List<ComputerUseCommand> queue : commandQueues.values()) {
+        ComputerUseCommand known = commandsById.get(commandId);
+        if (known == null) {
+            throw new IllegalArgumentException("Befehl nicht gefunden: " + commandId);
+        }
+        ComputerUseCommand updated = known.withStatus(status).withResult(result);
+        commandsById.put(commandId, updated);
+        // Liegt der Befehl noch in der Warteschlange (nicht abgeholt), dort ebenfalls aktualisieren.
+        List<ComputerUseCommand> queue = commandQueues.get(known.sessionId());
+        if (queue != null) {
             for (int i = 0; i < queue.size(); i++) {
-                ComputerUseCommand cmd = queue.get(i);
-                if (cmd.id().equals(commandId)) {
-                    ComputerUseCommand updated = cmd.withStatus(status).withResult(result);
+                if (queue.get(i).id().equals(commandId)) {
                     queue.set(i, updated);
-                    log.debug("Befehl-Ergebnis empfangen: {} -> {} {}", commandId, status, result);
-                    return updated;
+                    break;
                 }
             }
         }
-        throw new IllegalArgumentException("Befehl nicht gefunden: " + commandId);
+        log.debug("Befehl-Ergebnis empfangen: {} -> {} {}", commandId, status, result);
+        return updated;
     }
 
     /**
@@ -273,6 +282,7 @@ public class ComputerUseService {
 
     private ComputerUseCommand enqueueCommand(ComputerUseCommand command) {
         commandQueues.computeIfAbsent(command.sessionId(), k -> new ArrayList<>()).add(command);
+        commandsById.put(command.id(), command);
         log.debug("Befehl enqueued für Session {}: {}", command.sessionId(), command.action());
         return command;
     }
