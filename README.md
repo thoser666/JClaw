@@ -1,6 +1,6 @@
 # JClaw
 
-[![Tests](https://github.com/thoser666/JClaw/actions/workflows/test.yml/badge.svg)](https://github.com/thoser666/JClaw/actions/workflows/test.yml)
+[![CodeQL](https://github.com/thoser666/JClaw/actions/workflows/codeql.yml/badge.svg)](https://github.com/thoser666/JClaw/actions/workflows/codeql.yml)
 [![Docker-Image](https://github.com/thoser666/JClaw/actions/workflows/docker-image.yml/badge.svg)](https://github.com/thoser666/JClaw/actions/workflows/docker-image.yml)
 [![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
 ![Java](https://img.shields.io/badge/Java-25-orange)
