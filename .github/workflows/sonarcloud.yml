@@ -32,9 +32,17 @@ jobs:
         # Laeuft nur, wenn das SONAR_TOKEN-Repo-Secret gesetzt ist
         # (https://sonarcloud.io/account/security/); sonst nur Warnung.
         # Projekt-/Organisations-Key in den D-Werten an die eigene SonarCloud anpassen.
+        #
+        # Wichtig: Es laeuft die echte Testsuite (verify), damit JaCoCo Coverage
+        # aufzeichnet. Frueher lief hier `compile sonar:sonar -DskipTests` — ohne
+        # Tests entsteht kein Report und der Quality Gate meldete dauerhaft
+        # "0.0% Coverage on New Code".
         run: |
           if [ -z "${SONAR_TOKEN:-}" ]; then
             echo "::warning::SONAR_TOKEN nicht gesetzt - SonarCloud-Analyse uebersprungen."
             exit 0
           fi
-          mvn clean compile sonar:sonar -Dsonar.projectKey=thoser666_JClaw -Dsonar.organization=thoser666 -DskipTests
+          mvn -B verify sonar:sonar \
+            -Dsonar.projectKey=thoser666_JClaw \
+            -Dsonar.organization=thoser666 \
+            -Dsonar.coverage.jacoco.xmlReportPaths=target/site/jacoco/jacoco.xml
