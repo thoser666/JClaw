@@ -1,18 +1,84 @@
 # JClaw
 
-JClaw ist ein autonomer, hochgradig strukturierter Software-Agent. Das Projekt ist ein moderner Java- und Spring-basierter Port von OpenClaw, optimiert für lokale LLM-Infrastrukturen via Ollama. Der Modell-Provider ist über `jclaw.ai.provider` (Standard: `ollama`) konfigurierbar; `openai` aktiviert einen OpenAI-kompatiblen Adapter (`jclaw.ai.openai.*` für Base-URL, API-Key, Modell).
+[![Tests](https://github.com/thoser666/JClaw/actions/workflows/test.yml/badge.svg)](https://github.com/thoser666/JClaw/actions/workflows/test.yml)
+[![Docker-Image](https://github.com/thoser666/JClaw/actions/workflows/docker-image.yml/badge.svg)](https://github.com/thoser666/JClaw/actions/workflows/docker-image.yml)
+[![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
+![Java](https://img.shields.io/badge/Java-25-orange)
+![Spring Boot](https://img.shields.io/badge/Spring%20Boot-4.1.2-6DB33F)
+![Spring AI](https://img.shields.io/badge/Spring%20AI-2.0.1-6DB33F)
 
-Die Anwendung ist strikt nach den Prinzipien der **Hexagonalen Architektur** (Ports and Adapters) aufgebaut, um die Kern-Domainlogik vollständig von Infrastruktur-Entscheidungen (wie dem spezifischen KI-Provider oder Web-Frameworks) zu entkoppeln.
+**Autonomer Software-Agent in Java — der Port von OpenClaw auf Spring Boot.**
 
-Der Weg zur **100 %-Parität mit OpenClaw** ist in der [Paritäts-Roadmap](docs/parity-roadmap.md) dokumentiert; die Formatanalyse dazu liegt in [docs/openclaw-compat.md](docs/openclaw-compat.md), getroffene Architektur-Entscheidungen in `docs/adr/` (z. B. [ADR-0001 Node-Sidecar](docs/adr/0001-node-sidecar-plugin-runtime.md)) und die JSON-RPC-Spezifikation für den Sidecar in [docs/bridge-protocol.md](docs/bridge-protocol.md).
+JClaw arbeitet Aufgaben eigenständig ab: Es plant, ruft Werkzeuge auf, liest deren Ergebnisse und iteriert, bis eine belastbare Antwort vorliegt. Der Gesprächsverlauf bleibt über Sessions, Neustarts und Kontext-Kompression hinweg erhalten. Das Modell läuft standardmäßig **lokal über Ollama** — keine Cloud, keine Daten außer Haus; mit `jclaw.ai.provider=openai` lässt sich stattdessen jeder OpenAI-kompatible Endpunkt anbinden.
+
+Aufgebaut ist die Anwendung strikt **hexagonal** (Ports and Adapters): Die Kern-Domainlogik kennt weder HTTP noch Datenbank noch Modell-Provider, sämtliche Infrastruktur hängt an austauschbaren Adaptern. Ziel ist die **100 %-Parität mit OpenClaw** — Feature für Feature, nachvollziehbar in der [Paritäts-Roadmap](docs/parity-roadmap.md).
+
+## Auf einen Blick
+
+| Bereich | Umfang |
+|---|---|
+| **Agent** | Tool-Loop mit Iterationslimit, Tool-Policies (Allow/Deny), Sub-Agenten über `spawn_agent` |
+| **Werkzeuge** | Datei (`readFile`, `listDirectory`, `writeFile`, `glob`, `grep`, `apply_patch`), Shell, Web, MCP-Server, Rechner, Datum |
+| **Gedächtnis** | Sessions in H2, LLM-Kompression langer Kontexte, Open Memory Vault als Markdown |
+| **Erweiterbar** | Skills im AgentSkills-Format, Skill-Workshop, Plugins (OpenClaw, Claude, Codex, Cursor) |
+| **Kanäle** | 13 Adapter: Telegram, Slack, Discord, WhatsApp, E-Mail, IRC, Mattermost, Google Chat, Feishu, Synology Chat, X, ClickClack, Buzz (Nostr) |
+| **Steuerung** | Control-UI ohne Build-Schritt, 120 REST-Endpoints, Browser-Relais, Computer Use, Talk |
+| **Sicherheit** | Deny-by-Default für alle mächtigen Features, API-Token-Auth, Start-Gate plus Audit-Log für Fernsteuerung |
+| **Qualität** | 1219 Tests, Konformitätstest auf die API-Oberfläche, CI bei jedem Push und Pull Request |
+
+## Schnellstart
+
+Voraussetzungen: **JDK 25**, Maven (oder der mitgelieferte `./mvnw`) und ein laufendes [Ollama](https://ollama.com) mit dem gewünschten Modell:
+
+```bash
+ollama pull qwen3:8b
+```
+
+Starten:
+
+```bash
+./mvnw spring-boot:run
+```
+
+Die Anwendung lauscht auf `http://localhost:8080` und liefert dort direkt die Control-UI aus. Die Datenbank (`./data/jclaw.mv.db`) legt sie beim ersten Start selbst an.
+
+Erste Anfrage:
+
+```bash
+curl -X POST http://localhost:8080/api/v1/tasks \
+  -H "Content-Type: application/json" \
+  -d '{"prompt":"Berechne (12+4)*2/8"}'
+```
+
+### Docker
+
+Das Multi-Stage-`Dockerfile` (JDK 25 zum Bauen, schlankes JRE-25-Image zur Laufzeit) erzeugt das Image selbstständig:
+
+```bash
+docker build -t jclaw .
+docker run --rm -p 8080:8080 jclaw
+```
+
+* Das JAR wird **versionsagnostisch** über ein Wildcard kopiert (`target/jclaw-*.jar`) — ein Versionsbump in `pom.xml` bricht den Docker-Build daher nicht.
+* Über GitHub Actions (`docker-image.yml`) wird das Image bei jedem Push auf `master`/`develop` (und für `v*`-Tags) gebaut und nach `ghcr.io/<owner>/jclaw` gepusht. Lokal geprüft wird das von `DockerfileTest`.
+
+## Dokumentation
+
+| Dokument | Inhalt |
+|---|---|
+| [Paritäts-Roadmap](docs/parity-roadmap.md) | Weg zu 100 % OpenClaw-Parität, Themenschwerpunkte, Definition of Done |
+| [OpenClaw-Kompatibilität](docs/openclaw-compat.md) | Format-Analyse: Skills, Plugins, Hooks, Konfiguration |
+| [Bridge-Protokoll](docs/bridge-protocol.md) | JSON-RPC-Spezifikation des Node-Sidecars |
+| [ADR-0001](docs/adr/0001-node-sidecar-plugin-runtime.md) | Entscheidung für den Node-Sidecar als Plugin-Laufzeit |
+| [API, Konfiguration, Betrieb](#api) | REST-Referenz, Properties, Kanäle, Tests — im weiteren Verlauf dieses Dokuments |
 
 ## Tech Stack
 
 * **Java 25** (GraalVM Community)
-* **Spring Boot 4.1.0**
-* **Spring AI 2.0.0**
-* **Ollama** (Default Model: `qwen3:8b`)
-* **H2** (Datei-basierte Datenbank für das Konversations-Memory)
+* **Spring Boot 4.1.2**
+* **Spring AI 2.0.1**
+* **Ollama** (Standardmodell: `qwen3:8b`)
+* **H2** (dateibasierte Datenbank für das Konversations-Memory)
 * **Maven**
 
 ## Architektur-Überblick
@@ -27,44 +93,34 @@ Das Projekt folgt der hexagonalen Struktur unter dem Package-Stamm `biz.brumm`:
 
 ## Funktionen
 
-* **Agent-Loop mit Tool-Nutzung:** Das LLM kann in mehreren Iterationen Werkzeuge aufrufen und deren Ergebnisse verarbeiten, bis eine finale Antwort vorliegt oder das Iterationslimit erreicht ist.
+### Agent-Kern
+
+* **Agent-Loop mit Tool-Nutzung:** Das LLM ruft in mehreren Iterationen Werkzeuge auf und verarbeitet deren Ergebnisse, bis eine finale Antwort vorliegt oder das Iterationslimit erreicht ist.
   * `CalculatorTool` (`calculate`) – sicherer Rechner mit eigenem, minimalem Ausdrucks-Parser.
-  * `DateTimeTool` (`getCurrentDateTime`) – aktuelle Uhrzeit/Datum mit optionaler Zeitzone.
-  * `FileTool` (`readFile`, `listDirectory`, `writeFile`, `glob`, `grep`) und `apply_patch` – Dateizugriff, -suche und -änderung innerhalb eines konfigurierten Arbeitsverzeichnisses (optional, s. u.).
-  * `ShellTool` (`runCommand`) – führt Shell-Befehle im Arbeitsverzeichnis aus (optional, s. u.).
-  * `SpawnAgentTool` (`spawn_agent`) – startet einen Sub-Agenten mit eigenem Prompt und gleichen Werkzeugen (optional, s. u.).
-* **Skills (OpenClaw/AgentSkills-Format):** Skills aus dem konfigurierten Verzeichnis (`SKILL.md` mit YAML-Frontmatter) werden in den System-Prompt injiziert, sobald sie per `jclaw.agent.skills.enabled` aktiviert sind.
-* **Konversations-Memory:** Über eine optionale `contextId` wird der Gesprächsverlauf (Message-Window mit begrenzter Nachrichtenanzahl) pro Kontext gespeichert und bei Folgeanfragen wieder eingespielt. Die Nachrichten werden persistent in einer H2-Datei-Datenbank abgelegt (`./data/jclaw.mv.db`) und überleben so App-Neustarts.
-* **Open Memory Vault (P4-02):** Materialisiert Konversations-Memory als menschenlesbare Markdown-Dokumente in einem konfigurierbaren Verzeichnis — lesbar/editierbar z. B. via Tolaria oder Obsidian. H2 bleibt Quelle der Wahrheit; der Vault ist ein idempotenter Auszug, der Compaction/Neustarts übersteht. Ein Watcher-Sync (Read-Back) erkennt User-Änderungen an `.md`-Dateien und ingestet sie zurück in die Konversation (siehe [Open Memory Vault](#open-memory-vault-p4-02)).
+  * `DateTimeTool` (`getCurrentDateTime`) – aktuelle Uhrzeit und Datum mit optionaler Zeitzone.
+  * `FileTool` (`readFile`, `listDirectory`, `writeFile`, `glob`, `grep`) und `apply_patch` – Dateizugriff, -suche und -änderung innerhalb eines konfigurierten Arbeitsverzeichnisses (optional).
+  * `ShellTool` (`runCommand`) – führt Shell-Befehle im Arbeitsverzeichnis aus (optional).
+  * `SpawnAgentTool` (`spawn_agent`) – startet einen Sub-Agenten mit eigenem Prompt und denselben Werkzeugen (optional).
+* **Tool-Policies (P1-08):** Über `jclaw.agent.tools.allow` / `.deny` lassen sich Werkzeuge freischalten oder sperren (Deny-by-Default; Deny schlägt Allow). Gesperrte Werkzeuge werden dem LLM gar nicht erst als Schema angeboten — analog zu OpenClaws `tools.allow`.
+* **Spawn-Agent (P1-07):** Sub-Agenten bearbeiten eine Aufgabe eigenständig mit denselben Werkzeugen; die Rekursionstiefe ist konfigurierbar begrenzt (Deny-by-Default).
+* **Fehlerbehandlung:** Ein globaler `@RestControllerAdvice` beantwortet ungültige Anfragen (z. B. leeren Prompt) mit HTTP 400 und einer Fehlermeldung.
+
+### Gedächtnis
+
+* **Konversations-Memory:** Über eine optionale `contextId` wird der Verlauf pro Kontext gespeichert (Message-Window mit begrenzter Nachrichtenanzahl) und bei Folgeanfragen wieder eingespielt — persistent in H2 (`./data/jclaw.mv.db`), also über Neustarts hinweg.
+* **Session-Konzept (P1-09):** Jeder Aufruf einer `contextId` löst automatisch eine Session auf (oder legt eine neue an). Sessions haben einen generierten Titel (aus der ersten Nachricht, max. 60 Zeichen), Zeitstempel und Reset-Strategien (`daily`, `idle`, `none`) über `jclaw.session.*`; die Metadaten liegen in der H2-Tabelle `session`. Die Control-UI zeigt Sessions als eigene Navigation mit Auswahl- und Löschfunktion.
+* **Open Memory Vault (P4-02):** Materialisiert das Konversations-Memory als menschenlesbare Markdown-Dokumente in einem konfigurierbaren Verzeichnis — lesbar und editierbar z. B. via Tolaria oder Obsidian. H2 bleibt Quelle der Wahrheit; der Vault ist ein idempotenter Auszug, der Compaction und Neustarts übersteht. Ein Watcher-Sync (Read-Back) erkennt Nutzeränderungen an `.md`-Dateien und ingestet sie zurück (siehe [Open Memory Vault](#open-memory-vault-p4-02)).
+
+### Erweiterbarkeit
+
+* **Skills (AgentSkills-Format):** Skills aus dem konfigurierten Verzeichnis (`SKILL.md` mit YAML-Frontmatter) werden in den System-Prompt injiziert, sobald sie per `jclaw.agent.skills.enabled` aktiviert sind.
 * **Plugins (Control-Plane):** Plugin-Manifeste im OpenClaw-Format (`openclaw.plugin.json`) sowie kompatible fremde Bundles (Agent Plugins, Codex, Claude, Cursor) werden gelesen und ohne Codeausführung validiert (Pflichtfelder, Schema-Struktur).
-* **Node-Sidecar-Bridge (P1-03):** Verwaltete JSON-RPC-Bridge zu einem Node.js-Sidecar-Prozess (Handshake, Call-/Ready-Timeout, strukturierte Fehler, Restart) — Grundlage für die Plugin-Laufzeit in P4-01. Spezifikation: [docs/bridge-protocol.md](docs/bridge-protocol.md).
-* **Plugin-Runtime (P4-01):** Das Sidecar-`plugin-sidecar.js` führt Plugin-Entries über die OpenClaw-Entry-Semantik aus (`definePluginEntry`/`defineChannelPluginEntry`): Tools, Commands und Hooks werden zur Laufzeit registriert statt statisch, inkl. `before_tool_call`/`after_tool_call`-Hooks. `NodeSidecarPluginRuntime` lädt Bundles per `package.json`→`main` (Traversal-Schutz, Fallbacks) — opt-in über `jclaw.agent.plugins.runtime.enabled` (siehe [Plugin-Runtime](#plugin-runtime-p4-01)).
-* **Control-UI (P2-05):** Statische Web-Oberfläche (kein Build-Schritt, keine externen Abhängigkeiten) unter `http://localhost:8080` — Agent-Aufgaben ausführen, Konversationen laden/löschen, Skills und Plugins anzeigen (siehe [Control-UI](#control-ui)).
-* **Fehlerbehandlung:** Ein globaler `@RestControllerAdvice` liefert bei ungültigen Anfragen (z. B. leerem Prompt) eine 400-Antwort mit Fehlermeldung.
-* **Tool-Policies (P1-08):** Per `jclaw.agent.tools.allow`/`.deny` lassen sich einzelne Werkzeuge für den Agenten freischalten bzw. sperren (Allow-/Denyliste, Deny-by-Default; Deny schlägt Allow). Deaktivierte Werkzeuge werden dem LLM nicht als Tool-Schema angeboten — analog zu OpenClaws `tools.allow`-Policy.
-* **Session-Konzept (P1-09):** Das ursprüngliche `contextId`-Memory wurde durch ein Session-Modell erweitert. Jeder Aufruf einer `contextId` löst automatisch eine Session auf (oder erstellt eine neue). Sessions haben einen generierten Titel (aus der ersten Nachricht, max. 60 Zeichen), Zeitstempel und unterstützen Reset-Strategien (`daily`, `idle`, `none`) über `jclaw.session.*`. Session-Metadaten werden persistent in einer H2-`session`-Tabelle gespeichert. Die Control-UI zeigt Sessions als eigene Navigation an mit Auswahl- und Löschfunktion.
-* **Spawn-Agent (P1-07):** Der Agent kann Sub-Agenten über `spawn_agent` starten, die eine Aufgabe eigenständig mit denselben Werkzeugen bearbeiten. Rekursionstiefe ist konfigurierbar begrenzt (Deny-by-Default).
+* **Node-Sidecar-Bridge (P1-03):** Verwaltete JSON-RPC-Bridge zu einem Node.js-Sidecar-Prozess (Handshake, Call- und Ready-Timeout, strukturierte Fehler, Restart) — Grundlage für die Plugin-Laufzeit. Spezifikation: [docs/bridge-protocol.md](docs/bridge-protocol.md).
+* **Plugin-Runtime (P4-01):** Das Sidecar führt Plugin-Entries über die OpenClaw-Entry-Semantik aus (`definePluginEntry` / `defineChannelPluginEntry`): Tools, Commands und Hooks werden zur Laufzeit registriert statt statisch, inklusive `before_tool_call` / `after_tool_call`. `NodeSidecarPluginRuntime` lädt Bundles über `package.json` → `main` (Traversal-Schutz, Fallbacks) — opt-in über `jclaw.agent.plugins.runtime.enabled` (siehe [Plugin-Runtime](#plugin-runtime-p4-01)).
 
-## Voraussetzungen
+### Steuerung & Oberfläche
 
-1. **Ollama** muss lokal laufen.
-2. Das gewünschte Modell muss heruntergeladen sein:
-   ```bash
-   ollama pull qwen3:8b
-   ```
-
-## Docker
-
-Das Multi-Stage-`Dockerfile` (JDK 25 zum Bauen, schlankes JRE-25-Image zur Laufzeit) erzeugt das Anwendungs-Image selbstständig:
-
-```bash
-docker build -t jclaw .
-docker run --rm -p 8080:8080 jclaw
-```
-
-* Das JAR wird **versionsagnostisch** über ein Wildcard kopiert (`target/jclaw-*.jar`) — ein Versionsbump in `pom.xml` bricht den Docker-Build daher nicht.
-* Über GitHub Actions (`docker-image.yml`) wird das Image bei jedem Push auf `master`/`develop` (und für `v*`-Tags) gebaut und nach `ghcr.io/<owner>/jclaw` gepusht. Lokal geprüft wird das von `DockerfileTest`.
-
+* **Control-UI (P2-05):** Statische Web-Oberfläche (kein Build-Schritt, keine externen Abhängigkeiten) unter `http://localhost:8080` — Agent-Aufgaben ausführen, Konversationen laden und löschen, Skills und Plugins anzeigen (siehe [Control-UI](#control-ui)).
 ## Konfiguration
 
 Einstellungen in `src/main/resources/application.properties` oder in `openclaw.json` (JSON5-Format, P2-01):
@@ -136,6 +192,8 @@ Die JSON5-Datei wird beim Start automatisch geladen und überschreibt Werte aus 
 | `jclaw.channels.default-timeout` | `30` | Standard-Timeout für Channel-Adapter in Sekunden |
 | `jclaw.auth.enabled` | `false` | API-Token-Authentifizierung für alle `/api/**`-Endpunkte |
 | `jclaw.auth.public-paths` | `-` (leer) | Öffentliche Pfade ohne Auth (z. B. `/api/v1/gateway/status`) |
+| `jclaw.security.remote-control.enabled` | `false` | Schaltet die Fernsteuerungs-APIs (Computer Use, Browser-Relais) frei (Deny-by-Default; ohne Freigabe antworten sie mit 403) |
+| `jclaw.security.remote-control.allow-unauthenticated` | `false` | Betreibt die Fernsteuerung bewusst ohne Auth (nur lokale Entwicklung); ohne diesen Schalter startet die App nicht, wenn `enabled=true` und `jclaw.auth.enabled=false` |
 
 ## JSON5-Konfiguration (P2-01/P2-02)
 
@@ -357,12 +415,6 @@ Das Konversations-Memory wird über Spring JDBC in einer eingebetteten **H2-Date
 
 Hinweis: Die H2-Datei-Datenbank dient als lokale Standard-Persistenz. Für andere Datenbanken muss lediglich die `spring.datasource.url` (und ggf. der Treiber) angepasst werden; das Schema wird über `schema.sql` verwaltet.
 
-## Start
-
-```bash
-mvnw spring-boot:run
-```
-
 ## API
 
 ### Agent-Aufgabe ausführen
@@ -519,6 +571,159 @@ Gibt eine einzelne Session zurück oder 404, wenn sie nicht existiert.
 `DELETE /api/v1/sessions/{sessionId}`
 
 Löscht Session-Metadaten und zugehörige Konversationsnachrichten (idempotent). Antwort (HTTP 204, ohne Body).
+
+### Talk (Realtime-Voice)
+
+`POST /api/v1/talk/sessions` — neue Talk-Session (Status `IDLE`, Mikrofon-Permission `PROMPT`).
+
+Request-Body (optional):
+
+```json
+{ "contextId": "s1" }
+```
+
+Antwort (HTTP 200):
+
+```json
+{
+  "id": "2f1c9b7e-…",
+  "contextId": "s1",
+  "state": "IDLE",
+  "currentTurn": null,
+  "micPermission": "PROMPT",
+  "interruptionCount": 0,
+  "createdAt": "2026-12-08T10:00:00Z",
+  "endedAt": null
+}
+```
+
+| Methode | Pfad | Zweck |
+|---|---|---|
+| `GET` | `/api/v1/talk/sessions` | alle Talk-Sessions |
+| `GET` | `/api/v1/talk/sessions/{id}` | einzelne Session (404, wenn unbekannt) |
+| `POST` | `/api/v1/talk/sessions/{id}/mic` | `{"permission":"granted"}` — `GRANTED`/`DENIED`/`PROMPT`, Groß-/Kleinschreibung egal |
+| `POST` | `/api/v1/talk/sessions/{id}/turn` | `{"nextTurn":"user"}` bzw. `"agent"` |
+| `POST` | `/api/v1/talk/sessions/{id}/interrupt` | Session → `INTERRUPTED`, `interruptionCount` +1 |
+| `POST` | `/api/v1/talk/sessions/{id}/recover` | aus `INTERRUPTED` → `LISTENING`, `currentTurn = "user"` |
+| `DELETE` | `/api/v1/talk/sessions/{id}` | Session beenden (`ENDED`, HTTP 204) |
+
+Der Service hält nur Zustand und Turn-Reihenfolge; der Audio-Stream (WebRTC/Realtime) läuft clientseitig. Unbekannte Session-IDs und ungültige Permission-Werte liefern 400; Zustandsverstöße (z. B. Turn auf einer beendeten Session) werden abgewiesen.
+
+### Voice Calls & TTS-Personas
+
+TTS-Persona registrieren — `POST /api/v1/voice/personas`:
+
+```json
+{
+  "id": "nova-de",
+  "name": "Nova (Deutsch)",
+  "voice": "nova",
+  "language": "de",
+  "format": "mp3",
+  "secretRef": "openai-tts-key"
+}
+```
+
+`id`, `name` und `voice` sind Pflicht; `language` (Standard `de`), `format` (Standard `mp3`) und `secretRef` sind optional. `GET /api/v1/voice/personas` listet die Personas, `GET /api/v1/voice/personas/{id}` liefert 404 bei unbekannter ID.
+
+Call anlegen — `POST /api/v1/voice/calls`:
+
+```json
+{ "sessionId": "s1", "personaId": "nova-de" }
+```
+
+Antwort (HTTP 200):
+
+```json
+{
+  "id": "8d3a1f02-…",
+  "sessionId": "s1",
+  "personaId": "nova-de",
+  "state": "ACTIVE",
+  "currentTurn": "caller",
+  "createdAt": "2026-12-08T10:00:00Z",
+  "endedAt": null
+}
+```
+
+| Methode | Pfad | Zweck |
+|---|---|---|
+| `GET` | `/api/v1/voice/calls` | alle Calls |
+| `GET` | `/api/v1/voice/calls/{id}` | einzelner Call (404, wenn unbekannt) |
+| `POST` | `/api/v1/voice/calls/{id}/turn` | `{"nextTurn":"callee","ttsText":"Hallo"}` — Sprecher wechseln und `ttsText` (optional) als TTS über die Persona ausspielen |
+| `DELETE` | `/api/v1/voice/calls/{id}` | Call beenden (`ENDED`, HTTP 204) |
+
+Voraussetzung ist ein aktiver Media-Provider (`jclaw.media.provider.enabled=true`); ohne ihn schlägt das Anlegen eines Calls fehl. Der Turn-Wechsel ist nur für Calls im Zustand `ACTIVE` möglich.
+
+TTS und STT direkt:
+
+* `POST /api/v1/media/tts?text=Hallo&voice=nova&format=mp3` (`Content-Type: application/json`, Body `{}`) liefert die Audiodaten als `audio/mp3` inklusive Header `X-Media-Provider`.
+* `POST /api/v1/media/stt` (Multipart, Feld `file`, optional `format`) liefert `{"text":"…","provider":"…"}`; ohne `format` wird es aus Dateiname/Content-Type abgeleitet (Standard `mp3`).
+
+Ohne Media-Provider antworten beide Endpoints mit 400.
+
+### Computer Use
+
+Desktop-Steuerung als Session- plus Befehls-Queue-Zustand (Screenshot, Klick, Text, Hotkey, Scroll). Die Session hält den Zustand; ein plattformspezifischer Adapter holt die Befehle ab und schreibt Ergebnisse zurück.
+
+`POST /api/v1/computer-use/sessions` — Body `{"contextId":"s1"}` (optional), Antwort ist eine Session mit `state: "IDLE"`.
+
+| Methode | Pfad | Zweck |
+|---|---|---|
+| `GET` | `/api/v1/computer-use/sessions` | alle Sessions |
+| `GET` | `/api/v1/computer-use/sessions/{id}` | Session (404, wenn unbekannt) |
+| `POST` | `/api/v1/computer-use/sessions/{id}/screenshot` | Screenshot erfassen |
+| `GET` | `/api/v1/computer-use/sessions/{id}/screenshot` | letzten Screenshot abrufen (404, wenn keiner existiert) |
+| `POST` | `/api/v1/computer-use/sessions/{id}/click` | `{"x":120,"y":40}` |
+| `POST` | `/api/v1/computer-use/sessions/{id}/type` | `{"text":"Hallo"}` |
+| `POST` | `/api/v1/computer-use/sessions/{id}/hotkey` | `{"keys":"CTRL+S"}` |
+| `POST` | `/api/v1/computer-use/sessions/{id}/scroll` | `{"x":10,"y":20,"scrollX":0,"scrollY":-3}` |
+| `POST` | `/api/v1/computer-use/sessions/{id}/interrupt` | Session → `INTERRUPTED` |
+| `POST` | `/api/v1/computer-use/sessions/{id}/recover` | aus `INTERRUPTED` → `IDLE` |
+| `GET` | `/api/v1/computer-use/sessions/{id}/commands/next` | nächsten Befehl abholen (`SENT`) oder 204, wenn die Queue leer ist |
+| `POST` | `/api/v1/computer-use/commands/{id}/result` | `{"status":"completed","result":"ok"}` |
+| `DELETE` | `/api/v1/computer-use/sessions/{id}` | Session beenden (`FAILED`, HTTP 204) |
+
+Ein Screenshot kommt als `{"id","sessionId","imageData","width","height","format","capturedAt"}` zurück, `imageData` ist Base64-kodiert. Klick/Text/Hotkey/Scroll legen einen Befehl mit Status `PENDING` in die Warteschlange; `status` beim Ergebnis ist `COMPLETED` oder `FAILED` (ungültige Werte → 400, unbekannte Session oder unbekannter Befehl → 400).
+
+**Zugriffsschutz:** Computer-Use ist eine Fernsteuerung des Desktops und deshalb Deny-by-Default — alle Endpunkte antworten mit **403**, solange `jclaw.security.remote-control.enabled` nicht gesetzt ist. Beim Freischalten verlangt der Start eine aktive API-Authentifizierung (`jclaw.auth.enabled=true`), sonst bricht die Anwendung ab; jeder erlaubte Zugriff wird mit Methode, Pfad, Client-Adresse und Auth-Status auditiert.
+
+### Browser-Relais
+
+Steuerung eines Browsers über ein Relay (z. B. Chrome-Extension), das Befehle abholt und Ergebnisse zurückschickt — das Gateway muss dafür nicht selbst laufen.
+
+| Methode | Pfad | Zweck |
+|---|---|---|
+| `POST` | `/api/v1/browser/relays` | `{"relayId":"relay-1","extensionId":"abcdef"}` — registriert oder aktualisiert, Status `CONNECTED` |
+| `GET` | `/api/v1/browser/relays` | alle Relays |
+| `GET` | `/api/v1/browser/relays/{id}` | einzelnes Relay (404, wenn unbekannt) |
+| `POST` | `/api/v1/browser/relays/{id}/heartbeat` | Heartbeat aktualisieren |
+| `DELETE` | `/api/v1/browser/relays/{id}` | Relay trennen (`DISCONNECTED`, HTTP 204) |
+| `POST` | `/api/v1/browser/relays/{id}/commands` | `{"action":"openUrl","payload":"{\"url\":\"https://example.com\"}"}` — Befehl einreihen (`PENDING`) |
+| `GET` | `/api/v1/browser/relays/{id}/commands/next` | nächsten Befehl abholen (`SENT`) oder 204 |
+| `POST` | `/api/v1/browser/commands/{id}/result` | `{"status":"completed","result":"…"}` |
+
+Relay-Antwort: `{"id","extensionId","status","lastHeartbeat","pendingCommands","createdAt"}`. Ein eingereihter Befehl erhöht `pendingCommands` und setzt den Relay-Status auf `BUSY`; das Abholen dekrementiert ihn wieder (`IDLE` bei 0). Befehls-Status: `PENDING` → `SENT` → `COMPLETED`/`FAILED` — das Ergebnis lässt sich auch nach dem Abholen (`commands/next`) noch zuordnen. Die Warteschlange liegt im JVM-Speicher.
+
+**Zugriffsschutz:** Browser-Relais steuern einen echten Browser und sind wie Computer-Use Deny-by-Default — ohne `jclaw.security.remote-control.enabled=true` antworten alle Endpunkte mit **403**; beim Freischalten ist eine aktive API-Authentifizierung Pflicht (Start-Guard), und jeder Zugriff wird auditiert.
+
+### Prompt-Cache
+
+Warmer In-Memory-Cache komprimierter Prompts pro Session (LRU). Feature-Gate: `jclaw.promptcache.enabled` (Standard `false`) — ohne Gate sind `get`/`put` No-ops, die Endpoints bleiben erreichbar.
+
+| Methode | Pfad | Zweck |
+|---|---|---|
+| `GET` | `/api/v1/promptcache` | Statistik: `{"enabled":true,"size":2,"sessionIds":["s1","s2"]}` |
+| `GET` | `/api/v1/promptcache/{sessionId}` | Cache-Eintrag oder 404 |
+| `POST` | `/api/v1/promptcache/{sessionId}?prompt=…` | Prompt in den Cache legen (HTTP 200, ohne Body) |
+| `DELETE` | `/api/v1/promptcache/{sessionId}` | Eintrag entfernen (HTTP 204) |
+| `POST` | `/api/v1/promptcache/prewarm` | Idle-Caches vorwärmen: `{"warmed":1,"size":2}` |
+| `POST` | `/api/v1/promptcache/clear` | Cache leeren: `{"cleared":true}` |
+| `GET` | `/api/v1/promptcache/sessions` | Session-IDs im Cache |
+
+Eintrag: `{"sessionId","prompt","tokenCount","warmedAt"}`; `tokenCount` wird als `Länge/4` geschätzt. Weitere Properties: `jclaw.promptcache.max-entries` (Standard 100), `jclaw.promptcache.auto-compact-ratio` (Standard 0.85), `jclaw.promptcache.prewarm-idle` und `jclaw.promptcache.prewarm-interval` (Sekunden, Standard 300).
+
+Die automatische Compaction (`PromptCacheService.maybeAutoCompact`, Schwelle `auto-compact-ratio`) lädt die gespeicherte Konversation der Session über den `ConversationStore`, komprimiert sie über den `CompactionService` und legt die Zusammenfassung als warmen Prompt zurück in den Cache. Ohne gespeicherte Nachrichten, ohne Compaction-Service oder bei deaktiviertem Cache ist der Aufruf ein No-op.
 
 ## Control-UI
 
@@ -980,6 +1185,8 @@ Ausführung: jeden Montag 08:00 UTC sowie manuell über den Workflow-Tab (parame
 ```bash
 mvnw test
 ```
+
+Die komplette Suite läuft in CI bei jedem Push auf `master`/`develop` und bei jedem Pull Request (`.github/workflows/test.yml`, `./mvnw verify`); Surefire-Reports werden bei Fehlschlägen als Artifact hochgeladen. Der Workflow ist als Required Check zu setzen.
 
 ## Lizenz
 
