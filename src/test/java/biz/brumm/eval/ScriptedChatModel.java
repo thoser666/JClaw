@@ -1,6 +1,7 @@
 package biz.brumm.eval;
 
 import org.springframework.ai.chat.messages.AssistantMessage;
+import org.springframework.ai.content.Content;
 import org.springframework.ai.chat.metadata.ChatResponseMetadata;
 import org.springframework.ai.chat.metadata.DefaultUsage;
 import org.springframework.ai.chat.model.ChatModel;
@@ -98,6 +99,6 @@ public final class ScriptedChatModel implements ChatModel {
 
     /** Nachrichtentexte eines aufgezeichneten Prompts. */
     public static List<String> texts(Prompt prompt) {
-        return prompt.getInstructions().stream().map(message -> message.getText()).toList();
+        return prompt.getInstructions().stream().map(Content::getText).toList();
     }
 }

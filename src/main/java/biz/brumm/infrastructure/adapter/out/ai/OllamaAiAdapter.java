@@ -40,6 +40,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 
 @Component
@@ -212,18 +213,15 @@ public class OllamaAiAdapter implements AiProviderPort {
         throw new AgentLoopLimitExceededException(maxIterations);
     }
 
-    /** Liest den vom Provider gemeldeten Verbrauch (Ollama: {@code prompt_eval_count}/{@code eval_count}). */
+    /**
+     * Liest den vom Provider gemeldeten Verbrauch (Ollama: {@code prompt_eval_count}/{@code eval_count}).
+     * Spring AI liefert ohne Angabe eine {@code EmptyUsage} mit Null-Werten, daher die Vorsichtung.
+     */
     private static TokenUsage usageOf(ChatResponse response) {
-        if (response == null || response.getMetadata() == null) {
-            return TokenUsage.NONE;
-        }
         Usage usage = response.getMetadata().getUsage();
-        if (usage == null) {
-            return TokenUsage.NONE;
-        }
         return new TokenUsage(
-                usage.getPromptTokens() == null ? 0 : usage.getPromptTokens(),
-                usage.getCompletionTokens() == null ? 0 : usage.getCompletionTokens());
+                Objects.requireNonNullElse(usage.getPromptTokens(), 0),
+                Objects.requireNonNullElse(usage.getCompletionTokens(), 0));
     }
 
     /** Merkt sich die gemessene Prompt-Größe, damit die nächste Compaction-Prüfung echte Tokens nutzt. */

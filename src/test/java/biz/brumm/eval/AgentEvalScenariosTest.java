@@ -116,8 +116,9 @@ class AgentEvalScenariosTest {
                 new ToolPolicyProperties(List.of(EvalProbeTool.NAME), List.of()));
 
         OllamaAiAdapter adapter = adapter(model, List.of(probe, new DateTimeTool()), allowProbeOnly);
+        AgentCommand command = new AgentCommand("Wie spät?", null);
 
-        assertThatThrownBy(() -> adapter.execute(new AgentCommand("Wie spät?", null), SYSTEM_PROMPT, 5))
+        assertThatThrownBy(() -> adapter.execute(command, SYSTEM_PROMPT, 5))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("No ToolCallback found")
                 .hasMessageContaining("getCurrentDateTime");
