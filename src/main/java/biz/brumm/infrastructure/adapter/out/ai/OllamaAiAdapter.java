@@ -26,6 +26,7 @@ import org.springframework.ai.chat.messages.UserMessage;
 import org.springframework.ai.chat.metadata.Usage;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.chat.model.ChatResponse;
+import org.springframework.ai.chat.model.Generation;
 import org.springframework.ai.chat.prompt.ChatOptions;
 import org.springframework.ai.chat.prompt.Prompt;
 import org.springframework.ai.model.tool.ToolCallingChatOptions;
@@ -38,16 +39,27 @@ import org.springframework.stereotype.Component;
 
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.stream.Collectors;
 
 @Component
 @org.springframework.boot.autoconfigure.condition.ConditionalOnProperty(prefix = "jclaw.ai", name = "provider", havingValue = "ollama", matchIfMissing = true)
 public class OllamaAiAdapter implements AiProviderPort {
 
     private static final Logger log = LoggerFactory.getLogger(OllamaAiAdapter.class);
+
+    /**
+     * Antwort an das Modell, wenn es ein Werkzeug aufruft, das die Policy gesperrt hat oder das
+     * es nicht gibt. Der Lauf läuft weiter, statt mit einer Ausnahme abzubrechen.
+     */
+    private static final String UNAVAILABLE_TOOL_RESPONSE =
+            "Werkzeug '%s' ist nicht verfügbar (durch die Tool-Policy gesperrt oder unbekannt). "
+                    + "Der Aufruf wurde nicht ausgeführt.";
 
     private final ChatModel chatModel;
     private final ToolCallingManager toolCallingManager;
@@ -59,6 +71,8 @@ public class OllamaAiAdapter implements AiProviderPort {
     private final ObjectProvider<NodeSidecarPluginRuntime> nodeSidecarPluginRuntimeProvider;
     /** Letzte gemessene Prompt-Größe je Konversation: die echte Token-Last für die Compaction. */
     private final Map<String, Integer> measuredPromptSizes = new ConcurrentHashMap<>();
+    /** Namen der Werkzeuge, die dem Modell angeboten werden (nach Tool-Policy). */
+    private final Set<String> availableToolNames;
 
     public OllamaAiAdapter(ChatModel chatModel, ToolCallingManager toolCallingManager, List<AgentTool> tools,
                            ObjectProvider<McpToolRegistry> mcpToolRegistry, ChatMemory chatMemory,
@@ -83,6 +97,9 @@ public class OllamaAiAdapter implements AiProviderPort {
             callbacks.addAll(pluginRuntime.toolCallbacks());
         }
         this.toolCallbacks = filterByPolicy(callbacks, toolPolicy);
+        this.availableToolNames = this.toolCallbacks.stream()
+                .map(callback -> callback.getToolDefinition().name())
+                .collect(Collectors.toUnmodifiableSet());
     }
 
     private List<ToolCallback> filterByPolicy(List<ToolCallback> callbacks, ToolPolicy toolPolicy) {
@@ -195,18 +212,37 @@ public class OllamaAiAdapter implements AiProviderPort {
                 }
             }
 
-            ToolExecutionResult toolExecutionResult = toolCallingManager.executeToolCalls(prompt, response);
-            recordToolInvocations(assistantMessage, toolExecutionResult, toolInvocations);
+            List<AssistantMessage.ToolCall> toolCalls = assistantMessage.getToolCalls();
+            List<String> unavailableTools = toolCalls.stream()
+                    .map(AssistantMessage.ToolCall::name)
+                    .filter(name -> !availableToolNames.contains(name))
+                    .distinct()
+                    .toList();
+
+            Map<String, String> resultsById = new LinkedHashMap<>();
+            List<Message> nextInstructions;
+            if (unavailableTools.isEmpty()) {
+                ToolExecutionResult toolExecutionResult = toolCallingManager.executeToolCalls(prompt, response);
+                collectToolResults(toolExecutionResult.conversationHistory(), resultsById);
+                nextInstructions = toolExecutionResult.conversationHistory();
+            } else {
+                // Gesperrte oder unbekannte Werkzeuge dürfen den Lauf nicht abbrechen: das Modell
+                // bekommt eine Fehlermeldung als Tool-Ergebnis und kann weiterarbeiten.
+                log.warn("Modell rief nicht verfügbare Werkzeuge auf: {}. Aufrufe werden abgewiesen.",
+                        String.join(", ", unavailableTools));
+                nextInstructions = executeAvailableToolCalls(prompt, response, assistantMessage, resultsById);
+            }
+
+            recordToolInvocations(toolCalls, resultsById, toolInvocations);
 
             // after_tool_call Hooks
             if (hookCallback != null) {
-                for (AssistantMessage.ToolCall toolCall : assistantMessage.getToolCalls()) {
-                    String result = findToolResult(toolExecutionResult, toolCall.id());
-                    hookCallback.afterToolCall(toolCall.name(), result);
+                for (AssistantMessage.ToolCall toolCall : toolCalls) {
+                    hookCallback.afterToolCall(toolCall.name(), resolveResult(toolCall, resultsById));
                 }
             }
 
-            prompt = new Prompt(toolExecutionResult.conversationHistory(), options);
+            prompt = new Prompt(nextInstructions, options);
         }
 
         log.warn("Agent hat nach {} Iteration(en) keine finale Antwort geliefert.", maxIterations);
@@ -251,16 +287,73 @@ public class OllamaAiAdapter implements AiProviderPort {
         log.info("Konversation für contextId '{}' mit {} Nachricht(en) gespeichert.", contextId, conversation.size());
     }
 
-    private void recordToolInvocations(AssistantMessage assistantMessage, ToolExecutionResult toolExecutionResult,
+    private void recordToolInvocations(List<AssistantMessage.ToolCall> toolCalls, Map<String, String> resultsById,
                                        List<ToolInvocation> target) {
-        for (AssistantMessage.ToolCall toolCall : assistantMessage.getToolCalls()) {
-            String result = findToolResult(toolExecutionResult, toolCall.id());
+        for (AssistantMessage.ToolCall toolCall : toolCalls) {
+            String result = resolveResult(toolCall, resultsById);
             target.add(new ToolInvocation(toolCall.name(), toolCall.arguments(), result));
             log.info("Tool-Aufruf: {} (Argumente={}) -> {}", toolCall.name(), toolCall.arguments(), result);
             // tool_result_persist (OpenClaw): beobachtet nach dem Ausführen eines Plugin-Tools.
             dispatchPluginHook("tool_result_persist", Map.of("tool", toolCall.name(), "arguments", toolCall.arguments(),
                     "result", result));
         }
+    }
+
+    /**
+     * Führt nur die angebotenen Werkzeuge aus und schreibt für alle übrigen Aufrufe eine
+     * Fehlermeldung als Tool-Ergebnis in den Verlauf. Die Reihenfolge der Aufrufe bleibt erhalten.
+     */
+    private List<Message> executeAvailableToolCalls(Prompt prompt, ChatResponse response,
+                                                    AssistantMessage assistantMessage,
+                                                    Map<String, String> resultsById) {
+        List<AssistantMessage.ToolCall> availableCalls = assistantMessage.getToolCalls().stream()
+                .filter(toolCall -> availableToolNames.contains(toolCall.name()))
+                .toList();
+        if (!availableCalls.isEmpty()) {
+            AssistantMessage availableMessage = AssistantMessage.builder()
+                    .content(assistantMessage.getText())
+                    .toolCalls(availableCalls)
+                    .build();
+            ChatResponse availableResponse = new ChatResponse(List.of(new Generation(availableMessage)),
+                    response.getMetadata());
+            collectToolResults(
+                    toolCallingManager.executeToolCalls(prompt, availableResponse).conversationHistory(), resultsById);
+        }
+
+        List<ToolResponseMessage.ToolResponse> responses = assistantMessage.getToolCalls().stream()
+                .map(toolCall -> new ToolResponseMessage.ToolResponse(toolCall.id(), toolCall.name(),
+                        resolveResult(toolCall, resultsById)))
+                .toList();
+        List<Message> instructions = new ArrayList<>(prompt.getInstructions());
+        instructions.add(assistantMessage);
+        instructions.add(ToolResponseMessage.builder().responses(responses).build());
+        return List.copyOf(instructions);
+    }
+
+    private static void collectToolResults(List<Message> history, Map<String, String> target) {
+        for (Message message : history) {
+            if (message instanceof ToolResponseMessage toolResponseMessage) {
+                for (ToolResponseMessage.ToolResponse toolResponse : toolResponseMessage.getResponses()) {
+                    target.put(toolResponse.id(), toolResponse.responseData());
+                }
+            }
+        }
+    }
+
+    /**
+     * Ergebnis eines Aufrufs: der echte Tool-Text, "kein Ergebnis" für ein angebotenes Werkzeug
+     * ohne Ergebnis und die Fehlermeldung für gesperrte oder unbekannte Werkzeuge.
+     */
+    private String resolveResult(AssistantMessage.ToolCall toolCall, Map<String, String> resultsById) {
+        String result = resultsById.get(toolCall.id());
+        if (result != null) {
+            return result;
+        }
+        return availableToolNames.contains(toolCall.name()) ? "kein Ergebnis" : unavailableResponse(toolCall.name());
+    }
+
+    private static String unavailableResponse(String toolName) {
+        return UNAVAILABLE_TOOL_RESPONSE.formatted(toolName);
     }
 
     /** Dispatcht einen Plugin-Hook, falls eine Plugin-Runtime verfügbar ist (No-op sonst). */
@@ -271,16 +364,4 @@ public class OllamaAiAdapter implements AiProviderPort {
         }
     }
 
-    private String findToolResult(ToolExecutionResult toolExecutionResult, String toolCallId) {
-        for (Message message : toolExecutionResult.conversationHistory()) {
-            if (message instanceof ToolResponseMessage toolResponseMessage) {
-                for (ToolResponseMessage.ToolResponse toolResponse : toolResponseMessage.getResponses()) {
-                    if (toolResponse.id().equals(toolCallId)) {
-                        return toolResponse.responseData();
-                    }
-                }
-            }
-        }
-        return "kein Ergebnis";
-    }
 }

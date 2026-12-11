@@ -63,9 +63,19 @@ public final class ScriptedChatModel implements ChatModel {
 
     /** Antwort mit expliziter Tool-Call-ID. */
     public static ChatResponse toolCall(String toolCallId, String toolName, String argumentsJson) {
+        return toolCalls(new AssistantMessage.ToolCall(toolCallId, "function", toolName, argumentsJson));
+    }
+
+    /** Ein einzelner Tool-Aufruf mit automatisch vergebener ID. */
+    public static AssistantMessage.ToolCall call(String toolName, String argumentsJson) {
+        return new AssistantMessage.ToolCall("call-" + CALL_IDS.incrementAndGet(), "function", toolName, argumentsJson);
+    }
+
+    /** Antwort, in der das Modell mehrere Werkzeuge in einer Nachricht aufruft. */
+    public static ChatResponse toolCalls(AssistantMessage.ToolCall... calls) {
         AssistantMessage message = AssistantMessage.builder()
                 .content("")
-                .toolCalls(List.of(new AssistantMessage.ToolCall(toolCallId, "function", toolName, argumentsJson)))
+                .toolCalls(List.of(calls))
                 .build();
         return new ChatResponse(List.of(new Generation(message)));
     }

@@ -35,7 +35,6 @@ import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -101,30 +100,61 @@ class AgentEvalScenariosTest {
 
     /**
      * Ein per Policy gesperrtes Werkzeug ist dem Modell nicht angeboten. Verlangt das Modell es
-     * trotzdem, kann es nicht laufen — der Spring-AI-Aufrufmanager findet keinen Callback.
-     * <p>
-     * Der Lauf bricht dabei mit einer {@link IllegalStateException} ab, statt dem Modell eine
-     * Fehlermeldung als Tool-Ergebnis zurückzugeben. Dieser Test dokumentiert das aktuelle
-     * Verhalten: die Sperre greift, aber die Fehlerbehandlung ist eine Härtungskandidatin.
+     * trotzdem, wird der Aufruf abgewiesen: das Modell bekommt eine Fehlermeldung als
+     * Tool-Ergebnis und beendet den Lauf mit einer normalen Antwort.
      */
     @Test
-    void policyDeniedToolCannotExecuteAndAbortsTheRun() {
+    void policyDeniedToolCallReturnsToolErrorAndRunEndsCleanly() {
         EvalProbeTool probe = new EvalProbeTool();
         ScriptedChatModel model = ScriptedChatModel.of(
-                ScriptedChatModel.toolCall("getCurrentDateTime", "{}"));
+                ScriptedChatModel.toolCall("getCurrentDateTime", "{}"),
+                ScriptedChatModel.answer("Ich kann die Uhrzeit nicht abrufen."));
         ToolPolicy allowProbeOnly = new DefaultToolPolicy(
                 new ToolPolicyProperties(List.of(EvalProbeTool.NAME), List.of()));
 
         OllamaAiAdapter adapter = adapter(model, List.of(probe, new DateTimeTool()), allowProbeOnly);
-        AgentCommand command = new AgentCommand("Wie spät?", null);
+        AgentResponse response = adapter.execute(new AgentCommand("Wie spät?", null), SYSTEM_PROMPT, 5);
 
-        assertThatThrownBy(() -> adapter.execute(command, SYSTEM_PROMPT, 5))
-                .isInstanceOf(IllegalStateException.class)
-                .hasMessageContaining("No ToolCallback found")
-                .hasMessageContaining("getCurrentDateTime");
-
+        assertThat(response.content()).isEqualTo("Ich kann die Uhrzeit nicht abrufen.");
+        assertThat(response.iterations()).isEqualTo(2);
+        assertThat(response.toolInvocations()).singleElement()
+                .satisfies(invocation -> {
+                    assertThat(invocation.name()).isEqualTo("getCurrentDateTime");
+                    assertThat(unquote(invocation.result())).contains("nicht verfügbar");
+                });
         assertThat(probe.calls()).isZero();
-        assertThat(model.callCount()).isEqualTo(1);
+        assertThat(model.callCount()).isEqualTo(2);
+        // Das Modell sieht die Fehlermeldung als Tool-Ergebnis im zweiten Prompt.
+        assertThat(toolResults(model.prompt(1))).singleElement().asString().contains("nicht verfügbar");
+    }
+
+    /**
+     * Mischfall: erlaubtes und gesperrtes Werkzeug in einer Antwort. Das erlaubte läuft, das
+     * gesperrte bekommt eine Fehlermeldung — beide Ergebnisse stehen in Aufruf-Reihenfolge.
+     */
+    @Test
+    void mixedToolBatchExecutesAllowedToolAndReportsDeniedOne() {
+        EvalProbeTool probe = new EvalProbeTool();
+        ScriptedChatModel model = ScriptedChatModel.of(
+                ScriptedChatModel.toolCalls(
+                        ScriptedChatModel.call(EvalProbeTool.NAME, "{\"value\":\"eins\"}"),
+                        ScriptedChatModel.call("getCurrentDateTime", "{}")),
+                ScriptedChatModel.answer("Teilweise erledigt."));
+        ToolPolicy allowProbeOnly = new DefaultToolPolicy(
+                new ToolPolicyProperties(List.of(EvalProbeTool.NAME), List.of()));
+
+        OllamaAiAdapter adapter = adapter(model, List.of(probe, new DateTimeTool()), allowProbeOnly);
+        AgentResponse response = adapter.execute(new AgentCommand("Beides bitte", null), SYSTEM_PROMPT, 5);
+
+        assertThat(response.content()).isEqualTo("Teilweise erledigt.");
+        assertThat(response.iterations()).isEqualTo(2);
+        assertThat(probe.calls()).isEqualTo(1);
+        assertThat(response.toolInvocations()).hasSize(2);
+        assertThat(unquote(response.toolInvocations().get(0).result())).isEqualTo("probe:eins");
+        assertThat(unquote(response.toolInvocations().get(1).result())).contains("nicht verfügbar");
+        assertThat(toolResults(model.prompt(1))).hasSize(2);
+        assertThat(toolResults(model.prompt(1)).get(0)).isEqualTo("probe:eins");
+        assertThat(toolResults(model.prompt(1)).get(1)).contains("nicht verfügbar");
     }
 
     // --- Tool-Hook -------------------------------------------------------------------

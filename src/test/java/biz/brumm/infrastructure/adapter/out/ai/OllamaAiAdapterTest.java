@@ -50,6 +50,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -418,6 +419,25 @@ class OllamaAiAdapterTest {
         verify(compactionService, times(2)).isCompactionNeeded(any(), measured.capture());
         // Turn 1 hat noch keine Messung, Turn 2 kennt die 5000 Prompt-Tokens aus Turn 1.
         assertThat(measured.getAllValues()).containsExactly(0, 5000);
+    }
+
+    @Test
+    void deniedToolCallIsAnsweredWithToolErrorInsteadOfException() {
+        when(chatModel.call(any(Prompt.class)))
+                .thenReturn(new ChatResponse(List.of(new Generation(toolCallMessage()))))
+                .thenReturn(finalResponse("Antwort ohne Uhrzeit"));
+
+        // Policy sperrt alle Werkzeuge: der Aufruf darf nicht ausgeführt werden.
+        OllamaAiAdapter adapter = adapter(List.of(new DateTimeTool()), newMemory(), name -> false);
+
+        AgentResponse response = adapter.execute(new AgentCommand("Wie spät?", null), "System", 5);
+
+        assertThat(response.content()).isEqualTo("Antwort ohne Uhrzeit");
+        assertThat(response.iterations()).isEqualTo(2);
+        assertThat(response.toolInvocations()).singleElement()
+                .satisfies(invocation -> assertThat(invocation.result()).contains("nicht verfügbar"));
+        verify(toolCallingManager, never()).executeToolCalls(any(Prompt.class), any(ChatResponse.class));
+        verify(chatModel, times(2)).call(any(Prompt.class));
     }
 
     private McpToolRegistry registryWithMcpTool() {
