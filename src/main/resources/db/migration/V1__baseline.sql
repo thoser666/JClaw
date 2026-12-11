@@ -1,3 +1,8 @@
+-- Baseline: das Schema, mit dem JClaw bis Version 0.1.0 gestartet ist (früher schema.sql).
+-- Bestehende Datenbanken werden per Flyway-Baseline auf Version 1 gesetzt und führen dieses
+-- Skript nicht erneut aus. Neue Datenbanken erhalten das Schema genau einmal hier.
+-- Ab jetzt gilt: jede Schemaänderung kommt als neues V2__, V3__, ... in dieses Verzeichnis.
+
 CREATE TABLE IF NOT EXISTS chat_message (
     conversation_id VARCHAR(255) NOT NULL,
     message_order INT NOT NULL,

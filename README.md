@@ -136,7 +136,8 @@ Die JSON5-Datei wird beim Start automatisch geladen und überschreibt Werte aus 
 | `server.port` | `8080` | HTTP-Port |
 | `spring.datasource.url` | `jdbc:h2:file:./data/jclaw` | JDBC-URL der Memory-Datenbank (Datei-basiert) |
 | `spring.datasource.driver-class-name` | `org.h2.Driver` | JDBC-Treiber |
-| `spring.sql.init.mode` | `always` | Führt `schema.sql` bei jedem Start aus (`CREATE TABLE IF NOT EXISTS`) |
+| `spring.flyway.enabled` | `true` | Führt die Schema-Migrationen aus `db/migration` beim Start aus |
+| `spring.flyway.baseline-on-migrate` | `true` | Bestehende Datenbanken ohne Flyway-Historie werden auf Version 1 baselined |
 | `jclaw.agent.max-iterations` | `8` | Maximale Agent-Iterationen (Tool-Runden) |
 | `jclaw.agent.max-history-messages` | `10` | Nachrichten pro Kontext im Memory-Fenster |
 | `jclaw.agent.plugins.dir` | `./plugins` | Verzeichnis mit Plugin-Ordnern (Manifeste) |
@@ -409,12 +410,20 @@ jclaw.agent.webtool.max-search-results=5
 
 Das Konversations-Memory wird über Spring JDBC in einer eingebetteten **H2-Datenbank** gespeichert:
 
-* Das Tabellenschema ist in `src/main/resources/schema.sql` definiert (Tabellen `chat_message`, `session`, `channel`, `channel_binding`, `channel_message`).
+* Das Tabellenschema liegt als Flyway-Migration in `src/main/resources/db/migration` (`V1__baseline.sql` mit den Tabellen `chat_message`, `session`, `channel`, `channel_binding`, `channel_message` und weiteren).
 * Die Datenbankdatei wird beim ersten Start automatisch unter `./data/jclaw.mv.db` angelegt (Ordner `data/` ist in `.gitignore` ausgenommen).
 * `JdbcChatMemoryRepository` serialisiert alle Spring-AI-Message-Typen (System, User, Assistant inkl. Tool-Calls, Tool-Response) als JSON in die Spalte `message_json`.
 * Ein Neustart der Anwendung stellt den Gesprächsverlauf einer `contextId` automatisch wieder her.
 
-Hinweis: Die H2-Datei-Datenbank dient als lokale Standard-Persistenz. Für andere Datenbanken muss lediglich die `spring.datasource.url` (und ggf. der Treiber) angepasst werden; das Schema wird über `schema.sql` verwaltet.
+Hinweis: Die H2-Datei-Datenbank dient als lokale Standard-Persistenz. Für andere Datenbanken muss lediglich die `spring.datasource.url` (und ggf. der Treiber) angepasst werden; das Schema wird über Flyway verwaltet.
+
+#### Datenbank-Migrationen (Flyway)
+
+* **Erster Start nach dem Update:** eine vorhandene `data/jclaw.mv.db` wird auf Version 1 baselined. Die Daten bleiben unverändert, `V1__baseline.sql` wird nicht erneut ausgeführt.
+* **Neue Datenbank:** `V1__baseline.sql` legt das komplette Schema einmalig an.
+* **Künftige Änderungen:** als `V2__kurze_beschreibung.sql`, `V3__...` in `src/main/resources/db/migration` ablegen. Sie laufen beim nächsten Start automatisch, auf alten wie neuen Datenbanken.
+* **Historie:** Flyway führt Buch in der Tabelle `flyway_schema_history`. Die Datei bleibt in der Datenbank und wird von Backups mitgesichert.
+* **Regel:** eine bereits ausgelieferte Migration wird nie mehr geändert (Flyway prüft die Prüfsummen).
 
 ## API
 

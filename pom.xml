@@ -50,6 +50,14 @@
             <scope>runtime</scope>
         </dependency>
 
+        <!-- Schema-Migrationen: bestehende jclaw.mv.db-Dateien werden baselined (V1),
+             neue Aenderungen laufen als V2+ beim Start. Der Starter bringt Autokonfiguration
+             und flyway-core mit (Spring Boot 4 hat die Autokonfiguration ausgelagert). -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-flyway</artifactId>
+        </dependency>
+
         <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-mail</artifactId>

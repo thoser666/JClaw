@@ -16,8 +16,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * gesperrt, während unbeteiligte APIs erreichbar bleiben.
  */
 @SpringBootTest(properties = {
-        "spring.datasource.url=jdbc:h2:mem:remotecontroltest;DB_CLOSE_DELAY=-1",
-        "spring.sql.init.mode=always"
+        "spring.datasource.url=jdbc:h2:mem:remotecontroltest;DB_CLOSE_DELAY=-1"
 })
 @AutoConfigureMockMvc
 class RemoteControlAccessTest {
