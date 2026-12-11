@@ -130,7 +130,9 @@ public class OpenAiCompatibleAiAdapter implements AiProviderPort {
                     mn.put("role", (String) m.get("role"));
                     Object c = m.get("content");
                     if (c != null) mn.put("content", c.toString());
-                    if (m.containsKey("tool_calls")) mn.set("tool_calls", (JsonNode) m.get("tool_calls"));
+                    // tool_calls liegt nach convertValue als Liste/Map vor, nicht als JsonNode:
+                    // ein direkter Cast warf eine ClassCastException und brach jede Tool-Runde ab.
+                    if (m.containsKey("tool_calls")) mn.set("tool_calls", mapper.valueToTree(m.get("tool_calls")));
                     if (m.containsKey("tool_call_id")) mn.put("tool_call_id", (String) m.get("tool_call_id"));
                 }
                 if (!toolCallbacks.isEmpty()) {
