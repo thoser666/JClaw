@@ -1,6 +1,8 @@
 package biz.brumm.eval;
 
 import org.springframework.ai.chat.messages.AssistantMessage;
+import org.springframework.ai.chat.metadata.ChatResponseMetadata;
+import org.springframework.ai.chat.metadata.DefaultUsage;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.model.Generation;
@@ -43,6 +45,14 @@ public final class ScriptedChatModel implements ChatModel {
     /** Antwort ohne Werkzeugaufruf. */
     public static ChatResponse answer(String text) {
         return new ChatResponse(List.of(new Generation(AssistantMessage.builder().content(text).build())));
+    }
+
+    /** Antwort mit gemeldetem Token-Verbrauch (wie Ollama: {@code prompt_eval_count}/{@code eval_count}). */
+    public static ChatResponse answer(String text, int promptTokens, int completionTokens) {
+        ChatResponseMetadata metadata = ChatResponseMetadata.builder()
+                .usage(new DefaultUsage(promptTokens, completionTokens))
+                .build();
+        return new ChatResponse(List.of(new Generation(AssistantMessage.builder().content(text).build())), metadata);
     }
 
     /** Antwort, in der das Modell ein Werkzeug aufruft. */

@@ -76,7 +76,7 @@ class PromptCacheServiceTest {
     private CompactionService compactionRecording(List<String> compacted, List<Message> received) {
         return new CompactionService() {
             @Override
-            public boolean isCompactionNeeded(List<Message> messages) {
+            public boolean isCompactionNeeded(List<Message> messages, int measuredPromptTokens) {
                 return true;
             }
 

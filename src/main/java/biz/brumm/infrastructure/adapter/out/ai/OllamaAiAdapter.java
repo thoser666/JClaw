@@ -4,6 +4,7 @@ import biz.brumm.domain.model.AgentCommand;
 import biz.brumm.domain.model.AgentResponse;
 import biz.brumm.domain.model.CompactionResult;
 import biz.brumm.domain.model.HookResult;
+import biz.brumm.domain.model.TokenUsage;
 import biz.brumm.domain.model.ToolInvocation;
 import biz.brumm.domain.port.out.AgentTool;
 import biz.brumm.domain.port.out.AiProviderPort;
@@ -22,6 +23,7 @@ import org.springframework.ai.chat.messages.Message;
 import org.springframework.ai.chat.messages.SystemMessage;
 import org.springframework.ai.chat.messages.ToolResponseMessage;
 import org.springframework.ai.chat.messages.UserMessage;
+import org.springframework.ai.chat.metadata.Usage;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.prompt.ChatOptions;
@@ -38,6 +40,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 @Component
 @org.springframework.boot.autoconfigure.condition.ConditionalOnProperty(prefix = "jclaw.ai", name = "provider", havingValue = "ollama", matchIfMissing = true)
@@ -53,6 +56,8 @@ public class OllamaAiAdapter implements AiProviderPort {
     private final CompactionService compactionService;
     private final MemoryVaultService memoryVaultService;
     private final ObjectProvider<NodeSidecarPluginRuntime> nodeSidecarPluginRuntimeProvider;
+    /** Letzte gemessene Prompt-Größe je Konversation: die echte Token-Last für die Compaction. */
+    private final Map<String, Integer> measuredPromptSizes = new ConcurrentHashMap<>();
 
     public OllamaAiAdapter(ChatModel chatModel, ToolCallingManager toolCallingManager, List<AgentTool> tools,
                            ObjectProvider<McpToolRegistry> mcpToolRegistry, ChatMemory chatMemory,
@@ -96,6 +101,9 @@ public class OllamaAiAdapter implements AiProviderPort {
     @Override
     public AgentResponse execute(AgentCommand command, String systemPrompt, int maxIterations) {
         boolean hasContext = command.contextId() != null && !command.contextId().isBlank();
+        int measuredPromptTokens = hasContext
+                ? measuredPromptSizes.getOrDefault(command.contextId(), 0)
+                : 0;
 
         // before_model_resolve (OpenClaw): beobachtet vor der Modell-/Provider-Auswahl.
         dispatchPluginHook("before_model_resolve", Map.<String, Object>of(
@@ -109,7 +117,7 @@ public class OllamaAiAdapter implements AiProviderPort {
         if (hasContext) {
             List<Message> history = chatMemory.get(command.contextId());
             // Compaction: Ältere Nachrichten durch Zusammenfassung ersetzen
-            if (compactionService != null && compactionService.isCompactionNeeded(history)) {
+            if (compactionService != null && compactionService.isCompactionNeeded(history, measuredPromptTokens)) {
                 // Writer-Trigger (P4-02): vollständige Konversation vor der Kompression
                 // als Memory-Asset persistieren (H2 bleibt Quelle der Wahrheit).
                 if (memoryVaultService != null && command.contextId() != null && !command.contextId().isBlank()) {
@@ -143,9 +151,16 @@ public class OllamaAiAdapter implements AiProviderPort {
         List<ToolInvocation> toolInvocations = new ArrayList<>();
         Prompt prompt = new Prompt(messages, options);
         int iterations = 0;
+        TokenUsage usage = TokenUsage.NONE;
+        int lastPromptTokens = 0;
 
         for (; iterations < maxIterations; iterations++) {
             ChatResponse response = chatModel.call(prompt);
+            TokenUsage callUsage = usageOf(response);
+            usage = usage.plus(callUsage);
+            if (callUsage.promptTokens() > 0) {
+                lastPromptTokens = callUsage.promptTokens();
+            }
             AssistantMessage assistantMessage = response.getResult().getOutput();
 
             if (!assistantMessage.hasToolCalls()) {
@@ -153,8 +168,11 @@ public class OllamaAiAdapter implements AiProviderPort {
                         iterations + 1, toolInvocations.size());
                 if (hasContext) {
                     storeConversation(prompt, assistantMessage, command.contextId());
+                    rememberPromptSize(command.contextId(), lastPromptTokens);
                 }
-                return new AgentResponse(assistantMessage.getText(), Instant.now(), toolInvocations, iterations + 1, null);
+                logUsage(usage, iterations + 1);
+                return new AgentResponse(assistantMessage.getText(), Instant.now(), toolInvocations, iterations + 1, null,
+                        usage);
             }
 
             // before_tool_call Hooks für jeden Tool-Aufruf
@@ -170,8 +188,9 @@ public class OllamaAiAdapter implements AiProviderPort {
                     }
                 }
                 if (blocked) {
+                    logUsage(usage, iterations + 1);
                     return new AgentResponse("Tool-Aufruf blockiert durch Hook.",
-                            Instant.now(), toolInvocations, iterations + 1, null);
+                            Instant.now(), toolInvocations, iterations + 1, null, usage);
                 }
             }
 
@@ -191,6 +210,36 @@ public class OllamaAiAdapter implements AiProviderPort {
 
         log.warn("Agent hat nach {} Iteration(en) keine finale Antwort geliefert.", maxIterations);
         throw new AgentLoopLimitExceededException(maxIterations);
+    }
+
+    /** Liest den vom Provider gemeldeten Verbrauch (Ollama: {@code prompt_eval_count}/{@code eval_count}). */
+    private static TokenUsage usageOf(ChatResponse response) {
+        if (response == null || response.getMetadata() == null) {
+            return TokenUsage.NONE;
+        }
+        Usage usage = response.getMetadata().getUsage();
+        if (usage == null) {
+            return TokenUsage.NONE;
+        }
+        return new TokenUsage(
+                usage.getPromptTokens() == null ? 0 : usage.getPromptTokens(),
+                usage.getCompletionTokens() == null ? 0 : usage.getCompletionTokens());
+    }
+
+    /** Merkt sich die gemessene Prompt-Größe, damit die nächste Compaction-Prüfung echte Tokens nutzt. */
+    private void rememberPromptSize(String contextId, int promptTokens) {
+        if (contextId == null || contextId.isBlank() || promptTokens <= 0) {
+            return;
+        }
+        measuredPromptSizes.put(contextId, promptTokens);
+    }
+
+    private void logUsage(TokenUsage usage, int iterations) {
+        if (usage.isEmpty()) {
+            return;
+        }
+        log.info("Token-Verbrauch nach {} Iteration(en): prompt={}, completion={}, gesamt={}.",
+                iterations, usage.promptTokens(), usage.completionTokens(), usage.totalTokens());
     }
 
     private void storeConversation(Prompt finalPrompt, AssistantMessage finalAnswer, String contextId) {

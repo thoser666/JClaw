@@ -4,6 +4,7 @@ import biz.brumm.config.OpenAiProperties;
 import biz.brumm.domain.model.AgentCommand;
 import biz.brumm.domain.model.AgentResponse;
 import biz.brumm.domain.model.CompactionResult;
+import biz.brumm.domain.model.TokenUsage;
 import biz.brumm.domain.model.ToolInvocation;
 import biz.brumm.domain.port.out.AgentTool;
 import biz.brumm.domain.port.out.AiProviderPort;
@@ -36,6 +37,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * OpenAI-kompatibler Provider-Adapter (P4-04): spricht eine OpenAI-kompatible
@@ -58,6 +60,8 @@ public class OpenAiCompatibleAiAdapter implements AiProviderPort {
     private final MemoryVaultService memoryVaultService;
     private final ObjectProvider<McpToolRegistry> mcpToolRegistryProvider;
     private final ObjectProvider<org.springframework.ai.chat.model.ChatModel> chatModelProvider;
+    /** Letzte gemessene Prompt-Größe je Konversation (aus {@code usage.prompt_tokens}). */
+    private final Map<String, Integer> measuredPromptSizes = new ConcurrentHashMap<>();
 
     public OpenAiCompatibleAiAdapter(OpenAiProperties properties, List<AgentTool> tools,
                                      org.springframework.beans.factory.ObjectProvider<McpToolRegistry> mcpToolRegistry,
@@ -90,11 +94,14 @@ public class OpenAiCompatibleAiAdapter implements AiProviderPort {
     @Override
     public AgentResponse execute(AgentCommand command, String systemPrompt, int maxIterations) {
         boolean hasContext = command.contextId() != null && !command.contextId().isBlank();
+        int measuredPromptTokens = hasContext
+                ? measuredPromptSizes.getOrDefault(command.contextId(), 0)
+                : 0;
         List<Map<String, Object>> messages = new ArrayList<>();
         messages.add(Map.of("role", "system", "content", systemPrompt));
         if (hasContext) {
             List<Message> history = chatMemory.get(command.contextId());
-            if (compactionService != null && compactionService.isCompactionNeeded(history)) {
+            if (compactionService != null && compactionService.isCompactionNeeded(history, measuredPromptTokens)) {
                 if (memoryVaultService != null) {
                     memoryVaultService.syncConversation(command.contextId());
                 }
@@ -110,6 +117,7 @@ public class OpenAiCompatibleAiAdapter implements AiProviderPort {
 
         List<ToolInvocation> invocations = new ArrayList<>();
         int iterations = 0;
+        TokenUsage usage = TokenUsage.NONE;
         String finalContent = "";
         for (int i = 0; i < maxIterations; i++) {
             iterations++;
@@ -155,6 +163,11 @@ public class OpenAiCompatibleAiAdapter implements AiProviderPort {
                     throw new RuntimeException("OpenAI HTTP " + response.statusCode() + ": " + response.body());
                 }
                 JsonNode root = mapper.readTree(response.body());
+                JsonNode usageNode = root.path("usage");
+                if (usageNode.isObject()) {
+                    usage = usage.plus(new TokenUsage(usageNode.path("prompt_tokens").asInt(0),
+                            usageNode.path("completion_tokens").asInt(0)));
+                }
                 JsonNode choice = root.path("choices").get(0);
                 JsonNode msg = choice.path("message");
                 String content = msg.path("content").asText(null);
@@ -203,8 +216,16 @@ public class OpenAiCompatibleAiAdapter implements AiProviderPort {
             if (finalContent != null && !finalContent.isBlank()) {
                 chatMemory.add(command.contextId(), new org.springframework.ai.chat.messages.AssistantMessage(finalContent));
             }
+            if (usage.promptTokens() > 0) {
+                measuredPromptSizes.put(command.contextId(), usage.promptTokens());
+            }
         }
-        return new AgentResponse(finalContent, java.time.Instant.now(), invocations, iterations, command.contextId());
+        if (!usage.isEmpty()) {
+            log.info("Token-Verbrauch nach {} Iteration(en): prompt={}, completion={}, gesamt={}.",
+                    iterations, usage.promptTokens(), usage.completionTokens(), usage.totalTokens());
+        }
+        return new AgentResponse(finalContent, java.time.Instant.now(), invocations, iterations, command.contextId(),
+                usage);
     }
 
     private String executeTool(String name, String args) {

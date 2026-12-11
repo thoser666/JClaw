@@ -57,6 +57,34 @@ class LlmCompactionServiceTest {
     }
 
     @Test
+    void isNeededWhenMeasuredPromptTokensReachTheTokenThreshold() {
+        CompactionProperties props = new CompactionProperties(true, 100, 4, null, 6000);
+        CompactionService service = new LlmCompactionService(chatModel, props);
+
+        // Nur zwei Nachrichten: die Nachrichten-Schwelle greift nicht, die Tokens schon.
+        List<Message> messages = createMessages(2);
+        assertThat(service.isCompactionNeeded(messages, 6000)).isTrue();
+        assertThat(service.isCompactionNeeded(messages, 5999)).isFalse();
+    }
+
+    @Test
+    void fallsBackToMessageCountWithoutMeasurement() {
+        CompactionProperties props = new CompactionProperties(true, 10, 4, null, 6000);
+        CompactionService service = new LlmCompactionService(chatModel, props);
+
+        assertThat(service.isCompactionNeeded(createMessages(15), 0)).isTrue();
+        assertThat(service.isCompactionNeeded(createMessages(5), 0)).isFalse();
+    }
+
+    @Test
+    void tokenThresholdIsIgnoredWhenDisabled() {
+        CompactionProperties props = new CompactionProperties(false, 10, 4, null, 100);
+        CompactionService service = new LlmCompactionService(chatModel, props);
+
+        assertThat(service.isCompactionNeeded(createMessages(2), 50_000)).isFalse();
+    }
+
+    @Test
     void compactSummarizesOlderMessages() {
         CompactionProperties props = new CompactionProperties(true, 5, 2, "Fasse zusammen.");
         CompactionService service = new LlmCompactionService(chatModel, props);

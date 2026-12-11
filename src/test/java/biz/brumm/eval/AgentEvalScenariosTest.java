@@ -6,6 +6,7 @@ import biz.brumm.domain.model.AgentCommand;
 import biz.brumm.domain.model.AgentResponse;
 import biz.brumm.domain.model.HookContext;
 import biz.brumm.domain.model.HookResult;
+import biz.brumm.domain.model.TokenUsage;
 import biz.brumm.domain.port.out.AgentTool;
 import biz.brumm.domain.port.out.AiProviderPort;
 import biz.brumm.domain.port.out.HookCallback;
@@ -198,6 +199,31 @@ class AgentEvalScenariosTest {
                 "d",
                 "neue Frage",
                 "Antwort nach Compaction.");
+    }
+
+    @Test
+    void compactionUsesMeasuredTokensInsteadOfMessageCount() {
+        ScriptedChatModel model = ScriptedChatModel.of(
+                ScriptedChatModel.answer("Antwort eins", 9000, 50),
+                ScriptedChatModel.answer("Zusammenfassung der alten Runde."),
+                ScriptedChatModel.answer("Antwort zwei", 250, 20));
+        // Nachrichten-Schwelle 20 ist weit weg, Token-Schwelle 8000 wird in Turn 1 gemessen.
+        CompactionProperties properties = new CompactionProperties(true, 20, 1, "Fasse kurz zusammen.", 8000);
+        CompactionService compaction = new LlmCompactionService(model, properties);
+        ChatMemory memory = newMemory();
+        OllamaAiAdapter adapter = adapter(model, List.of(), name -> true, null, compaction, memory);
+
+        AgentResponse first = adapter.execute(new AgentCommand("Frage eins", "ctx-1"), SYSTEM_PROMPT, 5);
+        assertThat(first.usage()).isEqualTo(new TokenUsage(9000, 50));
+
+        AgentResponse second = adapter.execute(new AgentCommand("Frage zwei", "ctx-1"), SYSTEM_PROMPT, 5);
+
+        // Der zweite Turn komprimiert allein wegen der gemessenen 9000 Prompt-Tokens.
+        assertThat(ScriptedChatModel.texts(model.prompt(1)).get(0)).isEqualTo("Fasse kurz zusammen.");
+        assertThat(ScriptedChatModel.texts(model.prompt(2)))
+                .contains("[Zusammenfassung früherer Konversation]\nZusammenfassung der alten Runde.");
+        assertThat(second.content()).isEqualTo("Antwort zwei");
+        assertThat(second.usage().promptTokens()).isEqualTo(250);
     }
 
     // --- Spawn-Tiefe -----------------------------------------------------------------

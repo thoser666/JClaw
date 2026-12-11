@@ -34,11 +34,18 @@ public class LlmCompactionService implements CompactionService {
     }
 
     @Override
-    public boolean isCompactionNeeded(List<Message> messages) {
+    public boolean isCompactionNeeded(List<Message> messages, int measuredPromptTokens) {
         if (!properties.enabled()) {
             return false;
         }
-        // Nur User- und Assistant-Nachrichten zählen (nicht SystemMessage)
+        // Gemessene Prompt-Größe ist die echte Grenze: Sie kennt die tatsächliche
+        // Token-Last (System-Prompt, Tool-Ergebnisse, lange Nachrichten).
+        if (measuredPromptTokens > 0 && measuredPromptTokens >= properties.tokenThreshold()) {
+            log.info("Compaction nötig: {} Prompt-Tokens erreichen die Schwelle von {}.",
+                    measuredPromptTokens, properties.tokenThreshold());
+            return true;
+        }
+        // Rückfall ohne Messung: Nachrichtenzahl.
         long nonSystemCount = messages.stream()
                 .filter(m -> !(m instanceof SystemMessage))
                 .count();

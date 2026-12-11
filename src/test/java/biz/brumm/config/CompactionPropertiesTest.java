@@ -12,6 +12,7 @@ class CompactionPropertiesTest {
         assertThat(props.enabled()).isFalse();
         assertThat(props.threshold()).isEqualTo(20);
         assertThat(props.retainCount()).isEqualTo(4);
+        assertThat(props.tokenThreshold()).isEqualTo(6000);
         assertThat(props.summaryPrompt()).contains("Assistent");
     }
 
@@ -22,5 +23,12 @@ class CompactionPropertiesTest {
         assertThat(props.threshold()).isEqualTo(30);
         assertThat(props.retainCount()).isEqualTo(6);
         assertThat(props.summaryPrompt()).isEqualTo("Custom prompt");
+    }
+
+    @Test
+    void customTokenThresholdIsPreserved() {
+        CompactionProperties props = new CompactionProperties(true, 20, 4, null, 4096);
+
+        assertThat(props.tokenThreshold()).isEqualTo(4096);
     }
 }

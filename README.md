@@ -181,8 +181,9 @@ Die JSON5-Datei wird beim Start automatisch geladen und überschreibt Werte aus 
 | `jclaw.hooks.dir` | `./hooks` | Verzeichnis mit Hook-Ordnern (`HOOK.md`) |
 | `jclaw.hooks.script-timeout` | `30` | Timeout für Script-Ausführungen in Sekunden |
 | `jclaw.compaction.enabled` | `false` | LLM-basierte Kontext-Kompression (Deny-by-Default) |
-| `jclaw.compaction.threshold` | `20` | Mindestanzahl Nachrichten vor Compaction |
+| `jclaw.compaction.threshold` | `20` | Rückfall-Schwelle: Mindestanzahl Nachrichten vor Compaction, solange keine Token-Messung vorliegt |
 | `jclaw.compaction.retain-count` | `4` | Jüngste Nachrichten, die nie komprimiert werden |
+| `jclaw.compaction.token-threshold` | `6000` | Gemessene Prompt-Tokens, ab denen komprimiert wird (aus der Provider-Antwort) |
 | `jclaw.memory.vault.enabled` | `false` | Open Memory Vault aktivieren (Deny-by-Default) |
 | `jclaw.memory.vault.dir` | `./vault` | Verzeichnis für Markdown-Memory-Dokumente (menschenlesbar/-editierbar, z. B. via Tolaria/Obsidian) |
 | `jclaw.cron.enabled` | `false` | Cron-Job-System aktivieren (Deny-by-Default) |
@@ -831,9 +832,11 @@ Lifecycle-Hooks via `HOOK.md`-Scripts:
 LLM-basierte Kontext-Kompression für lange Konversationen:
 
 * **Aktivieren:** `jclaw.compaction.enabled=true` in `application.properties` oder `openclaw.json`
-* **Schwellenwert:** `jclaw.compaction.threshold` (Standard: 20 Nachrichten) — Compaction wird ausgelöst, wenn überschritten
+* **Schwellenwert (echte Tokens):** `jclaw.compaction.token-threshold` (Standard: 6000 Prompt-Tokens) — die Zahl kommt aus der Provider-Antwort (`prompt_eval_count` bei Ollama, `usage.prompt_tokens` bei OpenAI-kompatiblen APIs) und wird pro Konversation gemerkt
+* **Rückfall:** `jclaw.compaction.threshold` (Standard: 20 Nachrichten) greift nur, solange für die Konversation noch keine Messung vorliegt (z. B. erster Turn nach einem Neustart)
 * **Retain:** `jclaw.compaction.retain-count` (Standard: 4) — Jüngste Nachrichten werden nie komprimiert
 * **Funktionsweise:** Ältere Nachrichten werden durch eine LLM-Zusammenfassung ersetzt, aktuelle Nachrichten bleiben erhalten
+* **Verbrauch pro Turn:** jede Antwort trägt `usage` (`promptTokens`, `completionTokens`) über alle Modellaufrufe des Turns
 
 ### Open Memory Vault (P4-02)
 
