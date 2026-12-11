@@ -25,10 +25,6 @@ public record CompactionProperties(boolean enabled, int threshold, int retainCou
     /** Passt zum Standard-Kontextfenster {@code num-ctx=8192} und lässt Platz für die Antwort. */
     public static final int DEFAULT_TOKEN_THRESHOLD = 6000;
 
-    public CompactionProperties(boolean enabled, int threshold, int retainCount, String summaryPrompt) {
-        this(enabled, threshold, retainCount, summaryPrompt, 0);
-    }
-
     public CompactionProperties {
         if (threshold <= 0) {
             threshold = DEFAULT_THRESHOLD;

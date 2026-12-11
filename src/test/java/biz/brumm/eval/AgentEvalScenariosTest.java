@@ -169,7 +169,7 @@ class AgentEvalScenariosTest {
         ScriptedChatModel model = ScriptedChatModel.of(
                 ScriptedChatModel.answer("Kurzfassung: a, b und c besprochen."),
                 ScriptedChatModel.answer("Antwort nach Compaction."));
-        CompactionProperties properties = new CompactionProperties(true, 2, 1, "Fasse kurz zusammen.");
+        CompactionProperties properties = new CompactionProperties(true, 2, 1, "Fasse kurz zusammen.", 0);
         CompactionService compaction = new LlmCompactionService(model, properties);
 
         ChatMemory memory = newMemory();
