@@ -1,12 +1,17 @@
 package biz.brumm.domain.service;
 
 import biz.brumm.config.PromptCacheProperties;
+import biz.brumm.domain.model.CompactionResult;
+import biz.brumm.domain.model.ConversationMessage;
 import biz.brumm.domain.model.PromptCacheEntry;
+import biz.brumm.domain.port.out.ConversationStore;
 import biz.brumm.domain.port.out.PromptCachePort;
 import org.junit.jupiter.api.Test;
+import org.springframework.ai.chat.messages.Message;
 import org.springframework.beans.factory.ObjectProvider;
 
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -14,6 +19,9 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 class PromptCacheServiceTest {
+
+    private static final PromptCacheProperties ENABLED =
+            new PromptCacheProperties(true, 100, 0.85, true, 300);
 
     private PromptCachePort port() {
         return new PromptCachePort() {
@@ -51,11 +59,63 @@ class PromptCacheServiceTest {
         };
     }
 
+    private ObjectProvider<CompactionService> compactionProvider(CompactionService compaction) {
+        @SuppressWarnings("unchecked")
+        ObjectProvider<CompactionService> p = mock(ObjectProvider.class);
+        when(p.getIfAvailable()).thenReturn(compaction);
+        return p;
+    }
+
+    private ObjectProvider<ConversationStore> storeProvider(ConversationStore store) {
+        @SuppressWarnings("unchecked")
+        ObjectProvider<ConversationStore> p = mock(ObjectProvider.class);
+        when(p.getIfAvailable()).thenReturn(store);
+        return p;
+    }
+
+    private CompactionService compactionRecording(List<String> compacted, List<Message> received) {
+        return new CompactionService() {
+            @Override
+            public boolean isCompactionNeeded(List<Message> messages, int measuredPromptTokens) {
+                return true;
+            }
+
+            @Override
+            public CompactionResult compact(List<Message> messages) {
+                if (received != null) {
+                    received.addAll(messages);
+                }
+                return CompactionResult.of(compacted, "summary", 2, 1);
+            }
+        };
+    }
+
+    private ConversationStore store(List<ConversationMessage> messages) {
+        return new ConversationStore() {
+            @Override
+            public List<ConversationMessage> findByContextId(String contextId) {
+                return messages;
+            }
+
+            @Override
+            public void saveAll(String contextId, List<ConversationMessage> newMessages) {
+            }
+
+            @Override
+            public void deleteByContextId(String contextId) {
+            }
+        };
+    }
+
+    private PromptCacheService service(PromptCachePort port, CompactionService compaction,
+                                       ConversationStore store) {
+        return new PromptCacheService(ENABLED, port,
+                compactionProvider(compaction), storeProvider(store));
+    }
+
     @Test
     void putAndGet() {
-        PromptCacheService service = new PromptCacheService(
-                new PromptCacheProperties(true, 100, 0.85, true, 300), port(),
-                mockCompaction(null));
+        PromptCacheService service = service(port(), null, null);
         service.put("s1", "Hallo Welt");
         PromptCacheEntry entry = service.get("s1");
         assertThat(entry).isNotNull();
@@ -68,7 +128,7 @@ class PromptCacheServiceTest {
     void disabledReturnsNullAndNoOp() {
         PromptCacheService service = new PromptCacheService(
                 new PromptCacheProperties(false, 100, 0.85, true, 300), port(),
-                mockCompaction(null));
+                compactionProvider(null), storeProvider(null));
         service.put("s1", "Hallo");
         assertThat(service.get("s1")).isNull();
         assertThat(service.size()).isEqualTo(0);
@@ -76,9 +136,7 @@ class PromptCacheServiceTest {
 
     @Test
     void sessionIdsAndClear() {
-        PromptCacheService service = new PromptCacheService(
-                new PromptCacheProperties(true, 100, 0.85, true, 300), port(),
-                mockCompaction(null));
+        PromptCacheService service = service(port(), null, null);
         service.put("s1", "a");
         service.put("s2", "b");
         assertThat(service.sessionIds()).containsExactlyInAnyOrder("s1", "s2");
@@ -88,42 +146,89 @@ class PromptCacheServiceTest {
 
     @Test
     void maybeAutoCompactBelowRatioDoesNothing() {
-        PromptCacheService service = new PromptCacheService(
-                new PromptCacheProperties(true, 100, 0.85, true, 300), port(),
-                mockCompaction(null));
+        List<Message> received = new ArrayList<>();
+        PromptCacheService service = service(port(),
+                compactionRecording(List.of("Summary"), received),
+                store(List.of(new ConversationMessage("USER", "Hallo"))));
+
         boolean compacted = service.maybeAutoCompact("s1", 80, 100);
+
         assertThat(compacted).isFalse();
+        assertThat(received).isEmpty();
+        assertThat(service.size()).isEqualTo(0);
     }
 
     @Test
-    void maybeAutoCompactAtRatioTriggers() {
-        biz.brumm.domain.service.CompactionService compaction = mock(
-                biz.brumm.domain.service.CompactionService.class);
-        @SuppressWarnings("unchecked")
-        ObjectProvider<biz.brumm.domain.service.CompactionService> compactionProvider = mock(ObjectProvider.class);
-        when(compactionProvider.getIfAvailable()).thenReturn(compaction);
-        PromptCacheService service = new PromptCacheService(
-                new PromptCacheProperties(true, 100, 0.85, true, 300), port(),
-                compactionProvider);
+    void maybeAutoCompactAtRatioCompactsConversationAndRefreshesCache() {
+        List<Message> received = new ArrayList<>();
+        ConversationStore store = store(List.of(
+                new ConversationMessage("USER", "Hallo"),
+                new ConversationMessage("ASSISTANT", "Hi")));
+        PromptCacheService service = service(port(),
+                compactionRecording(List.of("Zusammenfassung"), received), store);
+
         boolean compacted = service.maybeAutoCompact("s1", 85, 100);
+
         assertThat(compacted).isTrue();
+        assertThat(received).hasSize(2);
+        assertThat(service.get("s1")).isNotNull();
+        assertThat(service.get("s1").prompt()).isEqualTo("Zusammenfassung");
+        assertThat(service.get("s1").tokenCount()).isGreaterThan(0);
+    }
+
+    @Test
+    void maybeAutoCompactWithoutStoredMessagesReturnsFalse() {
+        PromptCacheService service = service(port(),
+                compactionRecording(List.of("Zusammenfassung"), null), store(List.of()));
+
+        assertThat(service.maybeAutoCompact("s1", 90, 100)).isFalse();
+        assertThat(service.size()).isEqualTo(0);
+    }
+
+    @Test
+    void maybeAutoCompactWithoutCompactionServiceReturnsFalse() {
+        PromptCacheService service = service(port(), null,
+                store(List.of(new ConversationMessage("USER", "Hallo"))));
+
+        assertThat(service.maybeAutoCompact("s1", 90, 100)).isFalse();
+    }
+
+    @Test
+    void maybeAutoCompactWithoutConversationStoreReturnsFalse() {
+        PromptCacheService service = service(port(),
+                compactionRecording(List.of("Zusammenfassung"), null), null);
+
+        assertThat(service.maybeAutoCompact("s1", 90, 100)).isFalse();
+    }
+
+    @Test
+    void maybeAutoCompactDisabledReturnsFalse() {
+        PromptCacheService service = new PromptCacheService(
+                new PromptCacheProperties(false, 100, 0.85, true, 300), port(),
+                compactionProvider(compactionRecording(List.of("Zusammenfassung"), null)),
+                storeProvider(store(List.of(new ConversationMessage("USER", "Hallo")))));
+
+        assertThat(service.maybeAutoCompact("s1", 99, 100)).isFalse();
     }
 
     @Test
     void prewarmIdleWithoutCompactionReturnsZero() {
-        PromptCacheService service = new PromptCacheService(
-                new PromptCacheProperties(true, 100, 0.85, true, 300), port(),
-                mockCompaction(null));
+        PromptCacheService service = service(port(), null, null);
         service.put("s1", "Hallo");
-        int warmed = service.prewarmIdleSessions();
-        assertThat(warmed).isEqualTo(0);
+        assertThat(service.prewarmIdleSessions()).isEqualTo(0);
     }
 
-    private ObjectProvider<biz.brumm.domain.service.CompactionService> mockCompaction(
-            biz.brumm.domain.service.CompactionService c) {
-        @SuppressWarnings("unchecked")
-        ObjectProvider<biz.brumm.domain.service.CompactionService> p = mock(ObjectProvider.class);
-        when(p.getIfAvailable()).thenReturn(c);
-        return p;
+    @Test
+    void prewarmIdleRefreshesStaleSession() {
+        PromptCachePort port = port();
+        port.put("s1", new PromptCacheEntry("s1", "alt", 1, Instant.now().minusSeconds(3600)));
+        PromptCacheService service = service(port,
+                compactionRecording(List.of("neu"), null),
+                store(List.of(new ConversationMessage("USER", "Hallo"))));
+
+        int warmed = service.prewarmIdleSessions();
+
+        assertThat(warmed).isEqualTo(1);
+        assertThat(service.get("s1").prompt()).isEqualTo("neu");
     }
 }

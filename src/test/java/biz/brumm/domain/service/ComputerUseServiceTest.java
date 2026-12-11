@@ -139,6 +139,23 @@ class ComputerUseServiceTest {
     }
 
     @Test
+    void receiveResultAfterPopCompletesCommand() {
+        ComputerUseService service = new ComputerUseService(port());
+        ComputerUseSession session = service.createSession("s1");
+        service.click(session.id(), 1, 2);
+        ComputerUseCommand popped = service.popCommand(session.id());
+        assertThat(popped.status()).isEqualTo(ComputerUseCommand.Status.SENT);
+        assertThat(service.pendingCommands(session.id())).isEmpty();
+
+        // Ergebnis muss auch nach dem Abholen (Befehl nicht mehr in der Queue) zuordenbar sein.
+        ComputerUseCommand completed = service.receiveResult(popped.id(),
+                ComputerUseCommand.Status.COMPLETED, "clicked");
+
+        assertThat(completed.status()).isEqualTo(ComputerUseCommand.Status.COMPLETED);
+        assertThat(completed.result()).isEqualTo("clicked");
+    }
+
+    @Test
     void receiveResultFailsOnUnknownCommand() {
         ComputerUseService service = new ComputerUseService(port());
         assertThatThrownBy(() -> service.receiveResult("nope",

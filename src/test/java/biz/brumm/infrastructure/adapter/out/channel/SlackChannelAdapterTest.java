@@ -153,10 +153,12 @@ class SlackChannelAdapterTest {
                 base -> {
                     Channel ch = channel(base);
                     AtomicReference<ChannelMessage> received = new AtomicReference<>();
+                    AtomicReference<SocketMessageHandler> client = new AtomicReference<>();
                     List<String> sent = new ArrayList<>();
 
                     WebSocketConnector connector = (url, handler) -> {
-                        SessionHandle fakeHandle = new SessionHandle() {
+                        client.set(handler);
+                        return new SessionHandle() {
                             @Override
                             public void send(String rawMessage) throws Exception {
                                 sent.add(rawMessage);
@@ -166,19 +168,13 @@ class SlackChannelAdapterTest {
                             public void close() throws Exception {
                             }
                         };
-                        new Thread(() -> handler.onMessage(envelope)).start();
-                        return fakeHandle;
                     };
                     SlackChannelAdapter adapter =
                             new SlackChannelAdapter(HttpClient.newHttpClient(), new ObjectMapper(), connector);
 
                     adapter.startReceiving(ch, received::set);
-
-                    long deadline = System.currentTimeMillis() + 3000;
-                    while ((received.get() == null || sent.isEmpty())
-                            && System.currentTimeMillis() < deadline) {
-                        Thread.sleep(20);
-                    }
+                    // Envelope deterministisch nach dem Attach des Handles zustellen — kein Thread, kein Timing.
+                    client.get().onMessage(envelope);
                     adapter.stopReceiving(ch);
 
                     assertThat(received.get()).isNotNull();
@@ -189,6 +185,91 @@ class SlackChannelAdapterTest {
                     assertThat(received.get().direction()).isEqualTo(MessageDirection.INBOUND);
                     assertThat(sent).containsExactly("{\"envelope_id\":\"env-1\"}");
                 });
+    }
+
+    @Test
+    void envelopeBeforeAttachIsAckedAfterAttach() throws Exception {
+        String envelope =
+                "{\"envelope_id\":\"env-1\",\"type\":\"events_api\"," +
+                "\"payload\":{\"type\":\"event_callback\",\"event_id\":\"evt-1\"," +
+                "\"event\":{\"type\":\"message\",\"user\":\"U123\",\"channel\":\"C456\"," +
+                "\"text\":\"Hallo von Slack\",\"ts\":\"1700000000.000100\"}}}";
+
+        withServer(exchange -> respond(exchange, 200,
+                "{\"ok\":true,\"url\":\"wss://wss-primary.slack.com/link/xyz\"}"),
+                base -> {
+                    Channel ch = channel(base);
+                    List<String> sent = new ArrayList<>();
+
+                    // Der Connector liefert das Envelope, bevor der Adapter den Handle bindet —
+                    // genau die Reihenfolge, in der der Ack früher verworfen wurde.
+                    WebSocketConnector connector = (url, handler) -> {
+                        handler.onMessage(envelope);
+                        return new SessionHandle() {
+                            @Override
+                            public void send(String rawMessage) throws Exception {
+                                sent.add(rawMessage);
+                            }
+
+                            @Override
+                            public void close() throws Exception {
+                            }
+                        };
+                    };
+                    SlackChannelAdapter adapter =
+                            new SlackChannelAdapter(HttpClient.newHttpClient(), new ObjectMapper(), connector);
+
+                    adapter.startReceiving(ch, message -> { });
+                    adapter.stopReceiving(ch);
+
+                    assertThat(sent).containsExactly("{\"envelope_id\":\"env-1\"}");
+                });
+    }
+
+    @Test
+    void ackBacklogIsBoundedAndDropsOldest() throws Exception {
+        withServer(exchange -> respond(exchange, 200,
+                "{\"ok\":true,\"url\":\"wss://wss-primary.slack.com/link/xyz\"}"),
+                base -> {
+                    Channel ch = channel(base);
+                    List<String> sent = new ArrayList<>();
+                    int overflow = 5;
+                    int total = SlackChannelAdapter.MAX_PENDING_ACKS + overflow;
+
+                    // Alle Envelopes treffen vor dem Attach ein — der Backlog läuft dadurch über.
+                    WebSocketConnector connector = (url, handler) -> {
+                        for (int i = 0; i < total; i++) {
+                            handler.onMessage(eventEnvelope("env-" + i, "evt-" + i));
+                        }
+                        return new SessionHandle() {
+                            @Override
+                            public void send(String rawMessage) {
+                                sent.add(rawMessage);
+                            }
+
+                            @Override
+                            public void close() {
+                            }
+                        };
+                    };
+                    SlackChannelAdapter adapter =
+                            new SlackChannelAdapter(HttpClient.newHttpClient(), new ObjectMapper(), connector);
+
+                    adapter.startReceiving(ch, message -> { });
+                    adapter.stopReceiving(ch);
+
+                    // Nur MAX_PENDING_ACKS Acks werden nachgereicht, und zwar die jüngsten.
+                    assertThat(sent).hasSize(SlackChannelAdapter.MAX_PENDING_ACKS);
+                    assertThat(sent.getFirst()).isEqualTo("{\"envelope_id\":\"env-" + overflow + "\"}");
+                    assertThat(sent.getLast()).isEqualTo("{\"envelope_id\":\"env-" + (total - 1) + "\"}");
+                });
+    }
+
+    private static String eventEnvelope(String envelopeId, String eventId) {
+        return "{\"envelope_id\":\"" + envelopeId + "\",\"type\":\"events_api\","
+                + "\"payload\":{\"type\":\"event_callback\",\"event_id\":\"" + eventId + "\","
+                + "\"event\":{\"type\":\"message\",\"user\":\"U123\",\"channel\":\"C456\","
+                + "\"text\":\"Hallo\",\"ts\":\"1700000000.000100\"}}}";
     }
 
     @Test

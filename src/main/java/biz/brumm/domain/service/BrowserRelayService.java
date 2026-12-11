@@ -36,6 +36,8 @@ public class BrowserRelayService {
 
     private final Map<String, BrowserRelay> relays = new ConcurrentHashMap<>();
     private final Map<String, List<BrowserCommand>> commandQueues = new ConcurrentHashMap<>();
+    /** Alle bekannten Befehle (auch bereits abgeholte), damit Ergebnisse nach dem Pop zuordenbar bleiben. */
+    private final Map<String, BrowserCommand> commandsById = new ConcurrentHashMap<>();
 
     public BrowserRelayService(BrowserRelayPort relayPort) {
         this.relayPort = relayPort;
@@ -128,6 +130,7 @@ public class BrowserRelayService {
                 UUID.randomUUID().toString(), relayId, action, payload,
                 BrowserCommand.Status.PENDING, Instant.now(), "");
         commandQueues.computeIfAbsent(relayId, k -> new ArrayList<>()).add(command);
+        commandsById.put(command.id(), command);
         relays.put(relayId, relay.withCommandAdded());
         relayPort.enqueueCommand(command);
         log.debug("Befehl enqueued für Relay {}: {} {}", relayId, action, payload);
@@ -145,6 +148,7 @@ public class BrowserRelayService {
         }
         BrowserCommand command = queue.remove(0);
         BrowserCommand sent = command.withStatus(BrowserCommand.Status.SENT);
+        commandsById.put(sent.id(), sent);
         commandQueues.put(relayId, queue);
         relays.put(relayId, relayWithDecremented(relayId));
         relayPort.enqueueCommand(sent);
@@ -157,19 +161,25 @@ public class BrowserRelayService {
      * Befehls-Status.
      */
     public BrowserCommand receiveResult(String commandId, BrowserCommand.Status status, String result) {
-        for (List<BrowserCommand> queue : commandQueues.values()) {
+        BrowserCommand known = commandsById.get(commandId);
+        if (known == null) {
+            throw new IllegalArgumentException("Befehl nicht gefunden: " + commandId);
+        }
+        BrowserCommand updated = known.withStatus(status).withResult(result);
+        commandsById.put(commandId, updated);
+        // Liegt der Befehl noch in der Warteschlange (nicht abgeholt), dort ebenfalls aktualisieren.
+        List<BrowserCommand> queue = commandQueues.get(known.relayId());
+        if (queue != null) {
             for (int i = 0; i < queue.size(); i++) {
-                BrowserCommand cmd = queue.get(i);
-                if (cmd.id().equals(commandId)) {
-                    BrowserCommand updated = cmd.withStatus(status).withResult(result);
+                if (queue.get(i).id().equals(commandId)) {
                     queue.set(i, updated);
-                    relayPort.updateCommandStatus(commandId, status, result);
-                    log.debug("Befehl-Ergebnis empfangen: {} -> {} {}", commandId, status, result);
-                    return updated;
+                    break;
                 }
             }
         }
-        throw new IllegalArgumentException("Befehl nicht gefunden: " + commandId);
+        relayPort.updateCommandStatus(commandId, status, result);
+        log.debug("Befehl-Ergebnis empfangen: {} -> {} {}", commandId, status, result);
+        return updated;
     }
 
     /**

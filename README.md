@@ -101,7 +101,7 @@ Das Projekt folgt der hexagonalen Struktur unter dem Package-Stamm `biz.brumm`:
   * `FileTool` (`readFile`, `listDirectory`, `writeFile`, `glob`, `grep`) und `apply_patch` – Dateizugriff, -suche und -änderung innerhalb eines konfigurierten Arbeitsverzeichnisses (optional).
   * `ShellTool` (`runCommand`) – führt Shell-Befehle im Arbeitsverzeichnis aus (optional).
   * `SpawnAgentTool` (`spawn_agent`) – startet einen Sub-Agenten mit eigenem Prompt und denselben Werkzeugen (optional).
-* **Tool-Policies (P1-08):** Über `jclaw.agent.tools.allow` / `.deny` lassen sich Werkzeuge freischalten oder sperren (Deny-by-Default; Deny schlägt Allow). Gesperrte Werkzeuge werden dem LLM gar nicht erst als Schema angeboten — analog zu OpenClaws `tools.allow`.
+* **Tool-Policies (P1-08):** Über `jclaw.agent.tools.allow` / `.deny` lassen sich Werkzeuge freischalten oder sperren (Deny-by-Default; Deny schlägt Allow). Gesperrte Werkzeuge werden dem LLM gar nicht erst als Schema angeboten — analog zu OpenClaws `tools.allow`. Ruft das Modell ein gesperrtes oder unbekanntes Werkzeug trotzdem auf, wird der Aufruf abgewiesen: das Modell bekommt eine Fehlermeldung als Tool-Ergebnis und beendet den Lauf normal, statt dass der ganze Lauf abbricht.
 * **Spawn-Agent (P1-07):** Sub-Agenten bearbeiten eine Aufgabe eigenständig mit denselben Werkzeugen; die Rekursionstiefe ist konfigurierbar begrenzt (Deny-by-Default).
 * **Fehlerbehandlung:** Ein globaler `@RestControllerAdvice` beantwortet ungültige Anfragen (z. B. leeren Prompt) mit HTTP 400 und einer Fehlermeldung.
 
@@ -136,7 +136,8 @@ Die JSON5-Datei wird beim Start automatisch geladen und überschreibt Werte aus 
 | `server.port` | `8080` | HTTP-Port |
 | `spring.datasource.url` | `jdbc:h2:file:./data/jclaw` | JDBC-URL der Memory-Datenbank (Datei-basiert) |
 | `spring.datasource.driver-class-name` | `org.h2.Driver` | JDBC-Treiber |
-| `spring.sql.init.mode` | `always` | Führt `schema.sql` bei jedem Start aus (`CREATE TABLE IF NOT EXISTS`) |
+| `spring.flyway.enabled` | `true` | Führt die Schema-Migrationen aus `db/migration` beim Start aus |
+| `spring.flyway.baseline-on-migrate` | `true` | Bestehende Datenbanken ohne Flyway-Historie werden auf Version 1 baselined |
 | `jclaw.agent.max-iterations` | `8` | Maximale Agent-Iterationen (Tool-Runden) |
 | `jclaw.agent.max-history-messages` | `10` | Nachrichten pro Kontext im Memory-Fenster |
 | `jclaw.agent.plugins.dir` | `./plugins` | Verzeichnis mit Plugin-Ordnern (Manifeste) |
@@ -181,8 +182,9 @@ Die JSON5-Datei wird beim Start automatisch geladen und überschreibt Werte aus 
 | `jclaw.hooks.dir` | `./hooks` | Verzeichnis mit Hook-Ordnern (`HOOK.md`) |
 | `jclaw.hooks.script-timeout` | `30` | Timeout für Script-Ausführungen in Sekunden |
 | `jclaw.compaction.enabled` | `false` | LLM-basierte Kontext-Kompression (Deny-by-Default) |
-| `jclaw.compaction.threshold` | `20` | Mindestanzahl Nachrichten vor Compaction |
+| `jclaw.compaction.threshold` | `20` | Rückfall-Schwelle: Mindestanzahl Nachrichten vor Compaction, solange keine Token-Messung vorliegt |
 | `jclaw.compaction.retain-count` | `4` | Jüngste Nachrichten, die nie komprimiert werden |
+| `jclaw.compaction.token-threshold` | `6000` | Gemessene Prompt-Tokens, ab denen komprimiert wird (aus der Provider-Antwort) |
 | `jclaw.memory.vault.enabled` | `false` | Open Memory Vault aktivieren (Deny-by-Default) |
 | `jclaw.memory.vault.dir` | `./vault` | Verzeichnis für Markdown-Memory-Dokumente (menschenlesbar/-editierbar, z. B. via Tolaria/Obsidian) |
 | `jclaw.cron.enabled` | `false` | Cron-Job-System aktivieren (Deny-by-Default) |
@@ -408,12 +410,20 @@ jclaw.agent.webtool.max-search-results=5
 
 Das Konversations-Memory wird über Spring JDBC in einer eingebetteten **H2-Datenbank** gespeichert:
 
-* Das Tabellenschema ist in `src/main/resources/schema.sql` definiert (Tabellen `chat_message`, `session`, `channel`, `channel_binding`, `channel_message`).
+* Das Tabellenschema liegt als Flyway-Migration in `src/main/resources/db/migration` (`V1__baseline.sql` mit den Tabellen `chat_message`, `session`, `channel`, `channel_binding`, `channel_message` und weiteren).
 * Die Datenbankdatei wird beim ersten Start automatisch unter `./data/jclaw.mv.db` angelegt (Ordner `data/` ist in `.gitignore` ausgenommen).
 * `JdbcChatMemoryRepository` serialisiert alle Spring-AI-Message-Typen (System, User, Assistant inkl. Tool-Calls, Tool-Response) als JSON in die Spalte `message_json`.
 * Ein Neustart der Anwendung stellt den Gesprächsverlauf einer `contextId` automatisch wieder her.
 
-Hinweis: Die H2-Datei-Datenbank dient als lokale Standard-Persistenz. Für andere Datenbanken muss lediglich die `spring.datasource.url` (und ggf. der Treiber) angepasst werden; das Schema wird über `schema.sql` verwaltet.
+Hinweis: Die H2-Datei-Datenbank dient als lokale Standard-Persistenz. Für andere Datenbanken muss lediglich die `spring.datasource.url` (und ggf. der Treiber) angepasst werden; das Schema wird über Flyway verwaltet.
+
+#### Datenbank-Migrationen (Flyway)
+
+* **Erster Start nach dem Update:** eine vorhandene `data/jclaw.mv.db` wird auf Version 1 baselined. Die Daten bleiben unverändert, `V1__baseline.sql` wird nicht erneut ausgeführt.
+* **Neue Datenbank:** `V1__baseline.sql` legt das komplette Schema einmalig an.
+* **Künftige Änderungen:** als `V2__kurze_beschreibung.sql`, `V3__...` in `src/main/resources/db/migration` ablegen. Sie laufen beim nächsten Start automatisch, auf alten wie neuen Datenbanken.
+* **Historie:** Flyway führt Buch in der Tabelle `flyway_schema_history`. Die Datei bleibt in der Datenbank und wird von Backups mitgesichert.
+* **Regel:** eine bereits ausgelieferte Migration wird nie mehr geändert (Flyway prüft die Prüfsummen).
 
 ## API
 
@@ -831,9 +841,11 @@ Lifecycle-Hooks via `HOOK.md`-Scripts:
 LLM-basierte Kontext-Kompression für lange Konversationen:
 
 * **Aktivieren:** `jclaw.compaction.enabled=true` in `application.properties` oder `openclaw.json`
-* **Schwellenwert:** `jclaw.compaction.threshold` (Standard: 20 Nachrichten) — Compaction wird ausgelöst, wenn überschritten
+* **Schwellenwert (echte Tokens):** `jclaw.compaction.token-threshold` (Standard: 6000 Prompt-Tokens) — die Zahl kommt aus der Provider-Antwort (`prompt_eval_count` bei Ollama, `usage.prompt_tokens` bei OpenAI-kompatiblen APIs) und wird pro Konversation gemerkt
+* **Rückfall:** `jclaw.compaction.threshold` (Standard: 20 Nachrichten) greift nur, solange für die Konversation noch keine Messung vorliegt (z. B. erster Turn nach einem Neustart)
 * **Retain:** `jclaw.compaction.retain-count` (Standard: 4) — Jüngste Nachrichten werden nie komprimiert
 * **Funktionsweise:** Ältere Nachrichten werden durch eine LLM-Zusammenfassung ersetzt, aktuelle Nachrichten bleiben erhalten
+* **Verbrauch pro Turn:** jede Antwort trägt `usage` (`promptTokens`, `completionTokens`) über alle Modellaufrufe des Turns
 
 ### Open Memory Vault (P4-02)
 

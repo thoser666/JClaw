@@ -5,19 +5,20 @@ import biz.brumm.config.SkillProperties;
 import biz.brumm.domain.port.in.ExecuteTaskUseCase;
 import biz.brumm.domain.port.out.AiProviderPort;
 import biz.brumm.infrastructure.adapter.in.web.TaskRestController;
+import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.Test;
 import org.springframework.ai.chat.memory.ChatMemory;
 import org.springframework.ai.chat.messages.UserMessage;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.jdbc.core.JdbcTemplate;
 
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
 @SpringBootTest(properties = {
-        "spring.datasource.url=jdbc:h2:mem:testdb;DB_CLOSE_DELAY=-1",
-        "spring.sql.init.mode=always"
+        "spring.datasource.url=jdbc:h2:mem:testdb;DB_CLOSE_DELAY=-1"
 })
 class JClawApplicationTests {
 
@@ -39,6 +40,12 @@ class JClawApplicationTests {
     @Autowired
     private SkillProperties skillProperties;
 
+    @Autowired
+    private Flyway flyway;
+
+    @Autowired
+    private JdbcTemplate jdbc;
+
     @Test
     void contextLoads() {
         assertThat(executeTaskUseCase).isNotNull();
@@ -58,6 +65,16 @@ class JClawApplicationTests {
     void skillPropertiesUseDefaults() {
         assertThat(skillProperties.dir()).isEqualTo("./skills");
         assertThat(skillProperties.enabled()).isEmpty();
+    }
+
+    @Test
+    void schemaMigrationIsWiredAndApplied() {
+        assertThat(flyway.info().current()).isNotNull();
+        assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("1");
+        assertThat(flyway.info().pending()).isEmpty();
+        assertThat(jdbc.queryForObject(
+                "SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_NAME = 'SESSION'", Integer.class))
+                .isEqualTo(1);
     }
 
     @Test

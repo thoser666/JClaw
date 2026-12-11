@@ -2,6 +2,7 @@ package biz.brumm.infrastructure.adapter.out.ai;
 
 import biz.brumm.domain.model.AgentCommand;
 import biz.brumm.domain.model.AgentResponse;
+import biz.brumm.domain.model.TokenUsage;
 import biz.brumm.domain.model.ToolInvocation;
 import biz.brumm.domain.port.out.AgentTool;
 import biz.brumm.domain.port.out.ToolPolicy;
@@ -29,6 +30,8 @@ import org.springframework.ai.chat.messages.Message;
 import org.springframework.ai.chat.messages.SystemMessage;
 import org.springframework.ai.chat.messages.ToolResponseMessage;
 import org.springframework.ai.chat.messages.UserMessage;
+import org.springframework.ai.chat.metadata.ChatResponseMetadata;
+import org.springframework.ai.chat.metadata.DefaultUsage;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.model.Generation;
@@ -45,7 +48,9 @@ import java.util.Map;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -117,7 +122,7 @@ class OllamaAiAdapterTest {
         when(memory.get("ctx-1")).thenReturn(List.of(new UserMessage("alt"), new UserMessage("neu")));
 
         CompactionService compactionService = mock(CompactionService.class);
-        when(compactionService.isCompactionNeeded(any())).thenReturn(true);
+        when(compactionService.isCompactionNeeded(any(), anyInt())).thenReturn(true);
         when(compactionService.compact(any())).thenReturn(
                 biz.brumm.domain.model.CompactionResult.of(List.of("summary"), "summary", 1, 1));
 
@@ -351,6 +356,90 @@ class OllamaAiAdapterTest {
         assertThat(names).containsExactly("getCurrentDateTime");
     }
 
+    @Test
+    void executeSumsMeasuredUsageAcrossAllCallsOfATurn() {
+        AssistantMessage toolCallMessage = toolCallMessage();
+        when(chatModel.call(any(Prompt.class)))
+                .thenReturn(responseWithUsage(toolCallMessage, 100, 10))
+                .thenReturn(responseWithUsage("Fertig", 150, 20));
+        ToolExecutionResult executionResult = ToolExecutionResult.builder()
+                .conversationHistory(List.of(
+                        new SystemMessage("System"),
+                        new UserMessage("Wie spät ist es?"),
+                        toolCallMessage,
+                        ToolResponseMessage.builder()
+                                .responses(List.of(new ToolResponseMessage.ToolResponse(
+                                        TOOL_CALL_ID, "getCurrentDateTime", "2026-08-06T10:00:00+02:00")))
+                                .build()))
+                .build();
+        when(toolCallingManager.executeToolCalls(any(Prompt.class), any(ChatResponse.class)))
+                .thenReturn(executionResult);
+
+        OllamaAiAdapter adapter = adapter(List.of(new DateTimeTool()));
+        AgentResponse response = adapter.execute(new AgentCommand("Wie spät ist es?", null), "System", 5);
+
+        assertThat(response.usage()).isEqualTo(new TokenUsage(250, 30));
+        assertThat(response.usage().totalTokens()).isEqualTo(280);
+    }
+
+    @Test
+    void executeReportsEmptyUsageWhenProviderSendsNoMetadata() {
+        when(chatModel.call(any(Prompt.class))).thenReturn(finalResponse("ohne Metadaten"));
+
+        OllamaAiAdapter adapter = adapter(List.of());
+        AgentResponse response = adapter.execute(new AgentCommand("Hallo", null), "System", 5);
+
+        assertThat(response.usage()).isEqualTo(TokenUsage.NONE);
+    }
+
+    @Test
+    void compactionUsesMeasuredPromptTokensOfThePreviousTurn() {
+        ChatMemory memory = newMemory();
+        CompactionService compactionService = mock(CompactionService.class);
+        when(compactionService.isCompactionNeeded(any(), anyInt())).thenReturn(false);
+        @SuppressWarnings("unchecked")
+        ObjectProvider<CompactionService> compactionProvider = mock(ObjectProvider.class);
+        when(compactionProvider.getIfAvailable()).thenReturn(compactionService);
+        @SuppressWarnings("unchecked")
+        ObjectProvider<biz.brumm.domain.port.out.HookCallback> hookProvider = mock(ObjectProvider.class);
+        when(hookProvider.getIfAvailable()).thenReturn(null);
+        when(chatModel.getOptions()).thenReturn(OllamaChatOptions.builder().model("qwen3:8b").build());
+
+        OllamaAiAdapter adapter = new OllamaAiAdapter(chatModel, toolCallingManager, List.of(),
+                mcpToolRegistryProvider, memory, name -> true, hookProvider, compactionProvider,
+                memoryVaultServiceProvider, nodeSidecarPluginRuntimeProvider);
+
+        when(chatModel.call(any(Prompt.class))).thenReturn(responseWithUsage("Antwort 1", 5000, 40));
+        adapter.execute(new AgentCommand("Frage 1", "ctx-1"), "System", 5);
+
+        when(chatModel.call(any(Prompt.class))).thenReturn(responseWithUsage("Antwort 2", 7000, 30));
+        adapter.execute(new AgentCommand("Frage 2", "ctx-1"), "System", 5);
+
+        ArgumentCaptor<Integer> measured = ArgumentCaptor.forClass(Integer.class);
+        verify(compactionService, times(2)).isCompactionNeeded(any(), measured.capture());
+        // Turn 1 hat noch keine Messung, Turn 2 kennt die 5000 Prompt-Tokens aus Turn 1.
+        assertThat(measured.getAllValues()).containsExactly(0, 5000);
+    }
+
+    @Test
+    void deniedToolCallIsAnsweredWithToolErrorInsteadOfException() {
+        when(chatModel.call(any(Prompt.class)))
+                .thenReturn(new ChatResponse(List.of(new Generation(toolCallMessage()))))
+                .thenReturn(finalResponse("Antwort ohne Uhrzeit"));
+
+        // Policy sperrt alle Werkzeuge: der Aufruf darf nicht ausgeführt werden.
+        OllamaAiAdapter adapter = adapter(List.of(new DateTimeTool()), newMemory(), name -> false);
+
+        AgentResponse response = adapter.execute(new AgentCommand("Wie spät?", null), "System", 5);
+
+        assertThat(response.content()).isEqualTo("Antwort ohne Uhrzeit");
+        assertThat(response.iterations()).isEqualTo(2);
+        assertThat(response.toolInvocations()).singleElement()
+                .satisfies(invocation -> assertThat(invocation.result()).contains("nicht verfügbar"));
+        verify(toolCallingManager, never()).executeToolCalls(any(Prompt.class), any(ChatResponse.class));
+        verify(chatModel, times(2)).call(any(Prompt.class));
+    }
+
     private McpToolRegistry registryWithMcpTool() {
         McpSyncClient client = mock(McpSyncClient.class);
         McpSchema.Implementation serverInfo = new McpSchema.Implementation("math-server", "1.0.0");
@@ -387,5 +476,19 @@ class OllamaAiAdapterTest {
 
     private ChatResponse finalResponse(String content) {
         return new ChatResponse(List.of(new Generation(AssistantMessage.builder().content(content).build())));
+    }
+
+    private ChatResponse responseWithUsage(AssistantMessage message, int promptTokens, int completionTokens) {
+        return new ChatResponse(List.of(new Generation(message)), usageMetadata(promptTokens, completionTokens));
+    }
+
+    private ChatResponse responseWithUsage(String content, int promptTokens, int completionTokens) {
+        return responseWithUsage(AssistantMessage.builder().content(content).build(), promptTokens, completionTokens);
+    }
+
+    private ChatResponseMetadata usageMetadata(int promptTokens, int completionTokens) {
+        return ChatResponseMetadata.builder()
+                .usage(new DefaultUsage(promptTokens, completionTokens))
+                .build();
     }
 }

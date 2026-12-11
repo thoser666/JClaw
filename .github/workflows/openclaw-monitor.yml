@@ -2,8 +2,9 @@ name: "OpenClaw Monitor (wöchentlich)"
 
 # Prüft wöchentlich (und manuell per workflow_dispatch) auf neue OpenClaw-Versionen
 # und Community-Feature-Requests, bewertet deren Relevanz für die JClaw-Vision
-# und legt bei Neuigkeiten ein GitHub-Issue an. Die zuletzt geprüfte Version wird
-# in .github/state/openclaw-last-checked.txt persistiert (auto-commit).
+# und hält dazu genau EIN Triage-Issue aktuell (Checkliste im Issue-Body).
+# Die zuletzt geprüfte Version wird in .github/state/openclaw-last-checked.txt
+# persistiert (auto-commit).
 on:
   schedule:
     # Jeden Montag 08:00 UTC
@@ -47,28 +48,27 @@ jobs:
         echo "TITLE=$TITLE" >> "$GITHUB_OUTPUT"
         echo "BODY_FILE=$BODY_FILE" >> "$GITHUB_OUTPUT"
 
-    # Nur bei tatsächlichen Neuigkeiten ein Issue anlegen (verhindert Spam).
-    - name: Create / update tracking issue
+    # Nur bei tatsächlichen Neuigkeiten wird das Triage-Issue angefasst (verhindert Spam).
+    # Es gibt genau eines: existiert schon ein offenes, wird es aktualisiert (Titel + Body
+    # inklusive Checkliste) — kein Schließen und Neuanlegen, damit Kommentare/Historie bleiben.
+    - name: Create / update triage issue
       if: steps.monitor.outputs.NEWS_DETECTED == '1'
       env:
         GH_TOKEN: "${{ github.token }}"
         TITLE: "${{ steps.monitor.outputs.TITLE }}"
         BODY_FILE: "${{ steps.monitor.outputs.BODY_FILE }}"
+        LABEL: "openclaw-triage"
       run: |
-        # Label sicherstellen (gh legt fehlende Labels nicht automatisch an)
-        gh label create "openclaw-monitor" --description "Release-/Community-Check vom OpenClaw-Versionsmonitor" --color "5319e7" 2>/dev/null || true
-        # Bestehendes offenes Check-Issue finden und schließen
-        EXISTING="$(
-          gh issue list --state open --search "in:title \"OpenClaw\" \"Community-Check\"" \
-            --json number,title --jq '.[0].number' 2>/dev/null || true
-        )"
+        # Eigenes Label, damit das Triage-Issue eindeutig auffindbar ist (das frühere
+        # Suchen über Titelwörter traf nicht zuverlässig und hinterließ Duplikate).
+        gh label create "$LABEL" --description "Triage-Issue des OpenClaw-Versionsmonitors" --color "5319e7" 2>/dev/null || true
+        EXISTING="$(gh issue list --state open --label "$LABEL" --json number --jq '.[0].number // empty')"
         if [ -n "$EXISTING" ]; then
-          gh issue close "$EXISTING" --reason completed
+          gh issue edit "$EXISTING" --title "$TITLE" --body-file "$BODY_FILE"
+          echo "Triage-Issue #$EXISTING aktualisiert."
+        else
+          gh issue create --title "$TITLE" --body-file "$BODY_FILE" --label "$LABEL"
         fi
-        gh issue create \
-          --title "$TITLE" \
-          --body-file "$BODY_FILE" \
-          --label "openclaw-monitor"
 
     # STATE-Datei (zuletzt geprüfte Version) committen, falls geändert.
     - name: Commit updated state
