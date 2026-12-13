@@ -33,15 +33,6 @@ public record Session(String sessionId, String displayName, String group,
         return new TokenUsage(clamp(promptTokens), clamp(completionTokens));
     }
 
-    /** Neue Session mit um {@code addition} erhoehtem Verbrauch. */
-    public Session plusUsage(TokenUsage addition) {
-        if (addition == null || addition.isEmpty()) {
-            return this;
-        }
-        return new Session(sessionId, displayName, group, sessionStartedAt, lastInteractionAt, updatedAt,
-                promptTokens + addition.promptTokens(), completionTokens + addition.completionTokens());
-    }
-
     private static int clamp(long value) {
         return Math.clamp(value, 0, Integer.MAX_VALUE);
     }
