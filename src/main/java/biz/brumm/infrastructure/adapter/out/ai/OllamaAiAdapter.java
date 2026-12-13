@@ -69,6 +69,7 @@ public class OllamaAiAdapter implements AiProviderPort {
     private final CompactionService compactionService;
     private final MemoryVaultService memoryVaultService;
     private final ObjectProvider<NodeSidecarPluginRuntime> nodeSidecarPluginRuntimeProvider;
+    private final ModelCallRetry modelCallRetry;
     /** Letzte gemessene Prompt-Größe je Konversation: die echte Token-Last für die Compaction. */
     private final Map<String, Integer> measuredPromptSizes = new ConcurrentHashMap<>();
     /** Namen der Werkzeuge, die dem Modell angeboten werden (nach Tool-Policy). */
@@ -79,7 +80,8 @@ public class OllamaAiAdapter implements AiProviderPort {
                            ToolPolicy toolPolicy, ObjectProvider<HookCallback> hookCallbackProvider,
                            ObjectProvider<CompactionService> compactionServiceProvider,
                            ObjectProvider<MemoryVaultService> memoryVaultServiceProvider,
-                           ObjectProvider<NodeSidecarPluginRuntime> nodeSidecarPluginRuntimeProvider) {
+                           ObjectProvider<NodeSidecarPluginRuntime> nodeSidecarPluginRuntimeProvider,
+                           ModelCallRetry modelCallRetry) {
         this.chatModel = chatModel;
         this.toolCallingManager = toolCallingManager;
         this.chatMemory = chatMemory;
@@ -87,6 +89,7 @@ public class OllamaAiAdapter implements AiProviderPort {
         this.compactionService = compactionServiceProvider.getIfAvailable();
         this.memoryVaultService = memoryVaultServiceProvider.getIfAvailable();
         this.nodeSidecarPluginRuntimeProvider = nodeSidecarPluginRuntimeProvider;
+        this.modelCallRetry = modelCallRetry;
         List<ToolCallback> callbacks = new ArrayList<>(List.of(ToolCallbacks.from(tools.toArray())));
         McpToolRegistry mcpRegistry = mcpToolRegistry.getIfAvailable();
         if (mcpRegistry != null) {
@@ -143,7 +146,9 @@ public class OllamaAiAdapter implements AiProviderPort {
                     log.info("Memory-Vault-Writer-Trigger vor Compaction: contextId={}, stored={}.",
                             command.contextId(), stored);
                 }
-                CompactionResult result = compactionService.compact(history);
+                List<Message> historyToCompact = history;
+                CompactionResult result = modelCallRetry.call("Compaction",
+                        () -> compactionService.compact(historyToCompact));
                 log.info("Compaction angewendet: {} entfernt, {} behalten.",
                         result.messagesRemoved(), result.messagesRetained());
                 // Compacted Messages sind bereits als Text — als UserMessage rekonstruieren
@@ -173,7 +178,8 @@ public class OllamaAiAdapter implements AiProviderPort {
         int lastPromptTokens = 0;
 
         for (; iterations < maxIterations; iterations++) {
-            ChatResponse response = chatModel.call(prompt);
+            Prompt currentPrompt = prompt;
+            ChatResponse response = modelCallRetry.call("Ollama-Chat", () -> chatModel.call(currentPrompt));
             TokenUsage callUsage = usageOf(response);
             usage = usage.plus(callUsage);
             if (callUsage.promptTokens() > 0) {

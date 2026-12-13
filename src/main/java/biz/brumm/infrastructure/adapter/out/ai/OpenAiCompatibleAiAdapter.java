@@ -29,6 +29,7 @@ import org.springframework.ai.tool.definition.ToolDefinition;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Component;
 
+import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -60,6 +61,7 @@ public class OpenAiCompatibleAiAdapter implements AiProviderPort {
     private final MemoryVaultService memoryVaultService;
     private final ObjectProvider<McpToolRegistry> mcpToolRegistryProvider;
     private final ObjectProvider<org.springframework.ai.chat.model.ChatModel> chatModelProvider;
+    private final ModelCallRetry modelCallRetry;
     /** Letzte gemessene Prompt-Größe je Konversation (aus {@code usage.prompt_tokens}). */
     private final Map<String, Integer> measuredPromptSizes = new ConcurrentHashMap<>();
 
@@ -69,7 +71,8 @@ public class OpenAiCompatibleAiAdapter implements AiProviderPort {
                                      org.springframework.beans.factory.ObjectProvider<HookCallback> hookCallbackProvider,
                                      org.springframework.beans.factory.ObjectProvider<CompactionService> compactionServiceProvider,
                                      org.springframework.beans.factory.ObjectProvider<MemoryVaultService> memoryVaultServiceProvider,
-                                     org.springframework.beans.factory.ObjectProvider<org.springframework.ai.chat.model.ChatModel> chatModelProvider) {
+                                     org.springframework.beans.factory.ObjectProvider<org.springframework.ai.chat.model.ChatModel> chatModelProvider,
+                                     ModelCallRetry modelCallRetry) {
         this.properties = properties;
         this.httpClient = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(30)).build();
         this.mapper = new ObjectMapper();
@@ -79,6 +82,7 @@ public class OpenAiCompatibleAiAdapter implements AiProviderPort {
         this.memoryVaultService = memoryVaultServiceProvider.getIfAvailable();
         this.mcpToolRegistryProvider = mcpToolRegistry;
         this.chatModelProvider = chatModelProvider;
+        this.modelCallRetry = modelCallRetry;
         List<ToolCallback> callbacks = new ArrayList<>(List.of(ToolCallbacks.from(tools.toArray())));
         McpToolRegistry mcpRegistry = mcpToolRegistry.getIfAvailable();
         if (mcpRegistry != null) callbacks.addAll(mcpRegistry.toolCallbacks());
@@ -105,7 +109,9 @@ public class OpenAiCompatibleAiAdapter implements AiProviderPort {
                 if (memoryVaultService != null) {
                     memoryVaultService.syncConversation(command.contextId());
                 }
-                CompactionResult result = compactionService.compact(history);
+                List<Message> historyToCompact = history;
+                CompactionResult result = modelCallRetry.call("Compaction",
+                        () -> compactionService.compact(historyToCompact));
                 history = result.compactedMessages().stream()
                         .map(t -> (Message) new UserMessage(t)).toList();
             }
@@ -153,17 +159,10 @@ public class OpenAiCompatibleAiAdapter implements AiProviderPort {
                     req.put("tool_choice", "auto");
                 }
 
-                HttpRequest request = HttpRequest.newBuilder()
-                        .uri(URI.create(properties.baseUrl() + "/v1/chat/completions"))
-                        .header("Content-Type", "application/json")
-                        .header("Authorization", "Bearer " + properties.apiKey())
-                        .POST(HttpRequest.BodyPublishers.ofString(mapper.writeValueAsString(req)))
-                        .timeout(Duration.ofSeconds(120))
-                        .build();
-                HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
-                if (response.statusCode() >= 400) {
-                    throw new RuntimeException("OpenAI HTTP " + response.statusCode() + ": " + response.body());
-                }
+                String requestBody = mapper.writeValueAsString(req);
+                // Kurze Aussetzer des Endpunkts wiederholen: 5xx und 429 sind voruebergehend,
+                // 4xx (falscher Schluessel, ungueltige Anfrage) nicht.
+                HttpResponse<String> response = modelCallRetry.call("OpenAI-Chat", () -> send(requestBody));
                 JsonNode root = mapper.readTree(response.body());
                 JsonNode usageNode = root.path("usage");
                 if (usageNode.isObject()) {
@@ -228,6 +227,22 @@ public class OpenAiCompatibleAiAdapter implements AiProviderPort {
         }
         return new AgentResponse(finalContent, java.time.Instant.now(), invocations, iterations, command.contextId(),
                 usage);
+    }
+
+    private HttpResponse<String> send(String body) throws IOException, InterruptedException {
+        HttpRequest request = HttpRequest.newBuilder()
+                .uri(URI.create(properties.baseUrl() + "/v1/chat/completions"))
+                .header("Content-Type", "application/json")
+                .header("Authorization", "Bearer " + properties.apiKey())
+                .POST(HttpRequest.BodyPublishers.ofString(body))
+                .timeout(Duration.ofSeconds(120))
+                .build();
+        HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+        if (response.statusCode() >= 400) {
+            boolean retryable = response.statusCode() == 429 || response.statusCode() >= 500;
+            throw new ModelCallException("OpenAI HTTP " + response.statusCode() + ": " + response.body(), retryable);
+        }
+        return response;
     }
 
     private String executeTool(String name, String args) {

@@ -10,6 +10,7 @@ import biz.brumm.domain.port.out.HookCallback;
 import biz.brumm.domain.port.out.ToolPolicy;
 import biz.brumm.domain.service.CompactionService;
 import biz.brumm.infrastructure.adapter.out.ai.LlmCompactionService;
+import biz.brumm.infrastructure.adapter.out.ai.ModelCallRetry;
 import biz.brumm.infrastructure.adapter.out.ai.OpenAiCompatibleAiAdapter;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
@@ -29,6 +30,7 @@ import tools.jackson.databind.node.ObjectNode;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -60,7 +62,8 @@ final class OpenAiEvalRunner implements EvalRunner {
                 "http://127.0.0.1:" + server.getAddress().getPort(), "test-key", "scripted-model");
         this.adapter = new OpenAiCompatibleAiAdapter(properties, tools, EvalRunner.provider(null), memory, policy,
                 EvalRunner.provider(hooks), EvalRunner.provider(compaction),
-                EvalRunner.provider(null), EvalRunner.provider(null));
+                EvalRunner.provider(null), EvalRunner.provider(null),
+                new ModelCallRetry(new biz.brumm.config.AiRetryProperties(3, Duration.ofMillis(1))));
     }
 
     private HttpServer startServer() {

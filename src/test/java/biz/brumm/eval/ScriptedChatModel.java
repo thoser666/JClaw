@@ -1,5 +1,6 @@
 package biz.brumm.eval;
 
+import biz.brumm.infrastructure.adapter.out.ai.ModelCallException;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.content.Content;
 import org.springframework.ai.chat.metadata.ChatResponseMetadata;
@@ -84,8 +85,9 @@ public final class ScriptedChatModel implements ChatModel {
     public ChatResponse call(Prompt prompt) {
         prompts.add(prompt);
         if (prompts.size() > script.size()) {
-            throw new IllegalStateException("ScriptedChatModel: unerwarteter Aufruf #" + prompts.size()
-                    + " (Skript hat nur " + script.size() + " Antwort(en)). Prompt: " + texts(prompt));
+            // Nicht wiederholbar: ein neuer Versuch wuerde nur weitere Skript-Schritte verbrauchen.
+            throw new ModelCallException("ScriptedChatModel: unerwarteter Aufruf #" + prompts.size()
+                    + " (Skript hat nur " + script.size() + " Antwort(en)). Prompt: " + texts(prompt), false);
         }
         return script.get(prompts.size() - 1);
     }

@@ -75,6 +75,41 @@ class OllamaAiAdapterTest {
 
     private static final String TOOL_CALL_ID = "call_123";
 
+    /** Ein Versuch: die bestehenden Tests pruefen den Loop, nicht die Wiederholung. */
+    private static ModelCallRetry noRetry() {
+        return new ModelCallRetry(new biz.brumm.config.AiRetryProperties(1, java.time.Duration.ZERO));
+    }
+
+    /** Drei Versuche ohne Wartezeit, fuer die Wiederholungs-Tests. */
+    private static ModelCallRetry withRetry() {
+        return new ModelCallRetry(new biz.brumm.config.AiRetryProperties(3, java.time.Duration.ZERO));
+    }
+
+    @Test
+    void retriesTheModelCallWhenOllamaBrieflyFails() {
+        when(chatModel.call(any(Prompt.class)))
+                .thenThrow(new RuntimeException("Connection refused"))
+                .thenReturn(finalResponse("Wieder da"));
+        OllamaAiAdapter adapter = adapter(List.of(), newMemory(), name -> true, withRetry());
+
+        AgentResponse response = adapter.execute(new AgentCommand("Hallo", null), "System", 5);
+
+        assertThat(response.content()).isEqualTo("Wieder da");
+        verify(chatModel, times(2)).call(any(Prompt.class));
+    }
+
+    @Test
+    void givesUpAfterTheConfiguredAttemptsAndRethrowsTheLastError() {
+        when(chatModel.call(any(Prompt.class))).thenThrow(new RuntimeException("Connection refused"));
+        OllamaAiAdapter adapter = adapter(List.of(), newMemory(), name -> true, withRetry());
+
+        assertThatThrownBy(() -> adapter.execute(new AgentCommand("Hallo", null), "System", 5))
+                .isInstanceOf(RuntimeException.class)
+                .hasMessage("Connection refused");
+
+        verify(chatModel, times(3)).call(any(Prompt.class));
+    }
+
     private OllamaAiAdapter adapter(List<AgentTool> tools) {
         return adapter(tools, newMemory());
     }
@@ -84,6 +119,10 @@ class OllamaAiAdapterTest {
     }
 
     private OllamaAiAdapter adapter(List<AgentTool> tools, ChatMemory memory, ToolPolicy policy) {
+        return adapter(tools, memory, policy, noRetry());
+    }
+
+    private OllamaAiAdapter adapter(List<AgentTool> tools, ChatMemory memory, ToolPolicy policy, ModelCallRetry retry) {
         when(chatModel.getOptions()).thenReturn(OllamaChatOptions.builder().model("qwen3:8b").build());
         @SuppressWarnings("unchecked")
         ObjectProvider<biz.brumm.domain.port.out.HookCallback> hookProvider = mock(ObjectProvider.class);
@@ -92,7 +131,7 @@ class OllamaAiAdapterTest {
         ObjectProvider<biz.brumm.domain.service.CompactionService> compactionProvider = mock(ObjectProvider.class);
         when(compactionProvider.getIfAvailable()).thenReturn(null);
         when(memoryVaultServiceProvider.getIfAvailable()).thenReturn(null);
-        return new OllamaAiAdapter(chatModel, toolCallingManager, tools, mcpToolRegistryProvider, memory, policy, hookProvider, compactionProvider, memoryVaultServiceProvider, nodeSidecarPluginRuntimeProvider);
+        return new OllamaAiAdapter(chatModel, toolCallingManager, tools, mcpToolRegistryProvider, memory, policy, hookProvider, compactionProvider, memoryVaultServiceProvider,                 nodeSidecarPluginRuntimeProvider, retry);
     }
 
     private MessageWindowChatMemory newMemory() {
@@ -142,7 +181,7 @@ class OllamaAiAdapterTest {
 
         OllamaAiAdapter adapter = new OllamaAiAdapter(chatModel, toolCallingManager, List.of(new DateTimeTool()),
                 mcpToolRegistryProvider, memory, name -> true, hookProvider, compactionProvider, vaultProvider,
-                nodeSidecarPluginRuntimeProvider);
+                nodeSidecarPluginRuntimeProvider, noRetry());
 
         when(chatModel.call(any(Prompt.class))).thenReturn(finalResponse("ok"));
 
@@ -407,7 +446,7 @@ class OllamaAiAdapterTest {
 
         OllamaAiAdapter adapter = new OllamaAiAdapter(chatModel, toolCallingManager, List.of(),
                 mcpToolRegistryProvider, memory, name -> true, hookProvider, compactionProvider,
-                memoryVaultServiceProvider, nodeSidecarPluginRuntimeProvider);
+                memoryVaultServiceProvider, nodeSidecarPluginRuntimeProvider, noRetry());
 
         when(chatModel.call(any(Prompt.class))).thenReturn(responseWithUsage("Antwort 1", 5000, 40));
         adapter.execute(new AgentCommand("Frage 1", "ctx-1"), "System", 5);
