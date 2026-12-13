@@ -43,6 +43,6 @@ public record Session(String sessionId, String displayName, String group,
     }
 
     private static int clamp(long value) {
-        return (int) Math.max(0, Math.min(Integer.MAX_VALUE, value));
+        return (int) Math.clamp(value, 0, Integer.MAX_VALUE);
     }
 }
