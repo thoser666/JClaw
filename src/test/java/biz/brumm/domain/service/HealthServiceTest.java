@@ -17,15 +17,14 @@ import static org.assertj.core.api.Assertions.assertThat;
 class HealthServiceTest {
 
     private static final Instant T0 = Instant.parse("2026-12-13T10:00:00Z");
-    private static final Duration TTL = Duration.ofSeconds(5);
 
     private final MutableClock clock = new MutableClock(T0);
 
     @Test
     void allHealthyChecksMakeTheReportReady() {
-        HealthService service = new HealthService(List.of(
+        HealthService service = service(
                 new CountingCheck("database", HealthCheck.up("database", "ok")),
-                new CountingCheck("model", HealthCheck.up("model", "ok"))), clock, TTL);
+                new CountingCheck("model", HealthCheck.up("model", "ok")));
 
         HealthReport report = service.readiness();
 
@@ -36,9 +35,9 @@ class HealthServiceTest {
 
     @Test
     void oneUnhealthyCheckMakesTheReportNotReadyAndKeepsTheDetail() {
-        HealthService service = new HealthService(List.of(
+        HealthService service = service(
                 new CountingCheck("database", HealthCheck.up("database", "ok")),
-                new CountingCheck("model", HealthCheck.down("model", "Modell fehlt"))), clock, TTL);
+                new CountingCheck("model", HealthCheck.down("model", "Modell fehlt")));
 
         HealthReport report = service.readiness();
 
@@ -51,9 +50,8 @@ class HealthServiceTest {
     void exceptionInACheckBecomesAnUnhealthyEntry() {
         CountingCheck broken = new CountingCheck("database", HealthCheck.up("database", "ok"));
         broken.failWith(new IllegalStateException("Verbindung verloren"));
-        HealthService service = new HealthService(List.of(broken), clock, TTL);
 
-        HealthReport report = service.readiness();
+        HealthReport report = service(broken).readiness();
 
         assertThat(report.ready()).isFalse();
         assertThat(report.checks().getFirst().component()).isEqualTo("database");
@@ -63,10 +61,10 @@ class HealthServiceTest {
     @Test
     void secondCallWithinTheCacheTtlDoesNotProbeAgain() {
         CountingCheck database = new CountingCheck("database", HealthCheck.up("database", "ok"));
-        HealthService service = new HealthService(List.of(database), clock, TTL);
+        HealthService service = service(database);
 
         service.readiness();
-        clock.advance(Duration.ofSeconds(3));
+        clock.advance(HealthService.CACHE_TTL.minusSeconds(1));
         HealthReport cached = service.readiness();
 
         assertThat(database.calls).isEqualTo(1);
@@ -76,14 +74,18 @@ class HealthServiceTest {
     @Test
     void probeRunsAgainAfterTheCacheTtl() {
         CountingCheck database = new CountingCheck("database", HealthCheck.up("database", "ok"));
-        HealthService service = new HealthService(List.of(database), clock, TTL);
+        HealthService service = service(database);
 
         service.readiness();
-        clock.advance(TTL);
+        clock.advance(HealthService.CACHE_TTL);
         HealthReport fresh = service.readiness();
 
         assertThat(database.calls).isEqualTo(2);
-        assertThat(fresh.checkedAt()).isEqualTo(T0.plus(TTL));
+        assertThat(fresh.checkedAt()).isEqualTo(T0.plus(HealthService.CACHE_TTL));
+    }
+
+    private HealthService service(HealthCheckPort... ports) {
+        return new HealthService(List.of(ports), clock);
     }
 
     private static final class CountingCheck implements HealthCheckPort {
