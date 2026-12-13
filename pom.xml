@@ -27,8 +27,10 @@
     <properties>
         <java.version>25</java.version>
         <spring-ai.version>2.0.1</spring-ai.version>
-        <netty.version>4.2.16.Final</netty.version>
-        <jackson-bom.version>3.1.5</jackson-bom.version>
+        <!-- Dependabot: netty <= 4.2.16 (SNI-Bypass, Reassembly-DoS) und
+             jackson 3.1.x <= 3.1.6 (DoS/ReDoS in core und databind). -->
+        <netty.version>4.2.17.Final</netty.version>
+        <jackson-bom.version>3.1.7</jackson-bom.version>
         <mockito.version>5.23.0</mockito.version>
         <jacoco.version>0.8.16</jacoco.version>
     </properties>
