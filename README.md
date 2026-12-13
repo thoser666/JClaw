@@ -22,7 +22,7 @@ Aufgebaut ist die Anwendung strikt **hexagonal** (Ports and Adapters): Die Kern-
 | **Gedächtnis** | Sessions in H2, LLM-Kompression langer Kontexte, Open Memory Vault als Markdown |
 | **Erweiterbar** | Skills im AgentSkills-Format, Skill-Workshop, Plugins (OpenClaw, Claude, Codex, Cursor) |
 | **Kanäle** | 13 Adapter: Telegram, Slack, Discord, WhatsApp, E-Mail, IRC, Mattermost, Google Chat, Feishu, Synology Chat, X, ClickClack, Buzz (Nostr) |
-| **Steuerung** | Control-UI ohne Build-Schritt, 120 REST-Endpoints, Browser-Relais, Computer Use, Talk |
+| **Steuerung** | Control-UI ohne Build-Schritt, 122 REST-Endpoints, Browser-Relais, Computer Use, Talk |
 | **Sicherheit** | Deny-by-Default für alle mächtigen Features, API-Token-Auth, Start-Gate plus Audit-Log für Fernsteuerung |
 | **Qualität** | 1219 Tests, Konformitätstest auf die API-Oberfläche, CI bei jedem Push und Pull Request |
 
@@ -762,6 +762,8 @@ Zusätzlich zur Agent-API stehen Gateway-Endpoints zur Verfügung:
 | `/api/v1/sessions/{id}/group` | PUT | Session-Gruppe setzen (`{"group": "work"}`) |
 | `/api/v1/sessions/{id}/transcript` | GET | Konversation als JSON-Array exportieren (`role`/`text`) |
 | `/api/v1/gateway/status` | GET | Gateway-Status (running, Uptime, Startzeit) |
+| `/api/v1/gateway/health` | GET | Liveness: 200, solange der Prozess laeuft (ohne Abhaengigkeitspruefung) |
+| `/api/v1/gateway/ready` | GET | Readiness: prueft Datenbank und Modell, 503 wenn ein Teil fehlt |
 | `/api/v1/gateway/info` | GET | System-Informationen (Name, Version, Port, Konfiguration) |
 | `/api/v1/auth/tokens` | GET | Alle API-Token auflisten (ohne Token-Werte) |
 | `/api/v1/auth/tokens` | POST | Neuen API-Token erstellen (`{"name": "..."}`) |
@@ -823,7 +825,45 @@ API-Token-Authentifizierung für die REST-API:
 * **Aktivieren:** `jclaw.auth.enabled=true` in `application.properties` oder `openclaw.json`
 * **Token erstellen:** `POST /api/v1/auth/tokens` mit `{"name": "mein-token"}` — gibt das rohe Token nur einmalig zurück
 * **Token verwenden:** `Authorization: Bearer <token>` in HTTP-Headern
-* **Öffentliche Pfade:** `/api/v1/gateway/status`, Static Resources, Auth-Endpunkte sind immer ohne Token erreichbar
+* **Öffentliche Pfade:** `/api/v1/gateway/status`, `/api/v1/gateway/health`, `/api/v1/gateway/ready`, Static Resources und Auth-Endpunkte sind immer ohne Token erreichbar
+
+### Health und Readiness
+
+Zwei Endpoints trennen "Prozess laeuft" von "Anwendung ist benutzbar":
+
+| Endpoint | Prueft | Antwort |
+|---|---|---|
+| `GET /api/v1/gateway/health` | nichts (Liveness) | immer `200` mit `{"status":"UP","uptime":…}` |
+| `GET /api/v1/gateway/ready` | Datenbank (`SELECT 1`), Modell | `200` mit `UP`, sonst `503` mit `DOWN` je Teil |
+
+Readiness-Antwort:
+
+```json
+{
+  "status": "DOWN",
+  "checkedAt": "2026-12-13T10:00:00Z",
+  "checks": {
+    "database": {"status": "UP",   "detail": "Abfrage erfolgreich"},
+    "model":    {"status": "DOWN", "detail": "Ollama erreichbar, Modell 'qwen3:8b' fehlt (1 geladen)"}
+  }
+}
+```
+
+* **Modell-Pruefung:** Ollama wird ueber `GET /api/tags` gefragt; gesund ist nur, wenn das konfigurierte Modell geladen ist. Bei `jclaw.ai.provider=openai` wird `GET /v1/models` mit dem API-Key gefragt. Kein Chat-Aufruf, also keine Kosten.
+* **Zwischenspeicher:** Das Ergebnis gilt 5 Sekunden. Ein Proxy, der jede Sekunde fragt, belastet das Modell trotzdem nicht.
+* **Zeitlimits:** Datenbank 2 s, Modell 3 s. Eine haengende Abhaengigkeit blockiert den Endpoint nicht.
+* **Ohne Token:** Beide Pfade stehen auf der Liste der oeffentlichen Pfade, auch bei `jclaw.auth.enabled=true`.
+
+Docker-Nutzung:
+
+```bash
+docker run --rm -p 8080:8080 \
+  --health-cmd "wget -qO- http://127.0.0.1:8080/api/v1/gateway/health || exit 1" \
+  --health-interval 30s --health-timeout 3s --health-retries 3 \
+  jclaw
+```
+
+Ein Proxy (Traefik, nginx) sollte auf `/api/v1/gateway/ready` pruefen: 200 = Anfragen annehmen, 503 = aus der Lastverteilung nehmen. Das Image bringt kein `wget`/`curl` mit; im Container mit eigener Shell-Hilfe entsprechend anpassen.
 
 ### Hooks (P1-11)
 
