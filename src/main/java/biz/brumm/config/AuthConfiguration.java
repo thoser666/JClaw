@@ -25,6 +25,8 @@ public class AuthConfiguration implements WebMvcConfigurer {
     public void addInterceptors(InterceptorRegistry registry) {
         registry.addInterceptor(new AuthInterceptor(authService, properties))
                 .addPathPatterns("/api/**")
-                .excludePathPatterns("/api/v1/gateway/status", "/api/v1/auth/**");
+                // health/ready bleiben offen: Docker und Reverse-Proxy fragen sie ohne Token ab.
+                .excludePathPatterns("/api/v1/gateway/status", "/api/v1/gateway/health",
+                        "/api/v1/gateway/ready", "/api/v1/auth/**");
     }
 }
