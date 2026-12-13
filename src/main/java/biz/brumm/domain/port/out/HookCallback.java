@@ -7,7 +7,8 @@ import java.util.List;
 
 /**
  * Callback-Schnittstelle für Lifecycle-Hocks.
- * Wird vom OllamaAiAdapter (Tool-Level) und HookableAiProviderPort (Agent-Level) aufgerufen.
+ * Wird von den Provider-Adaptern (OllamaAiAdapter, OpenAiCompatibleAiAdapter) auf Tool-Ebene
+ * und von HookableAiProviderPort auf Agent-Ebene aufgerufen.
  */
 public interface HookCallback {
 

@@ -4,6 +4,7 @@ import biz.brumm.config.OpenAiProperties;
 import biz.brumm.domain.model.AgentCommand;
 import biz.brumm.domain.model.AgentResponse;
 import biz.brumm.domain.model.CompactionResult;
+import biz.brumm.domain.model.HookResult;
 import biz.brumm.domain.model.TokenUsage;
 import biz.brumm.domain.model.ToolInvocation;
 import biz.brumm.domain.port.out.AgentTool;
@@ -50,6 +51,9 @@ import java.util.concurrent.ConcurrentHashMap;
 public class OpenAiCompatibleAiAdapter implements AiProviderPort {
 
     private static final Logger log = LoggerFactory.getLogger(OpenAiCompatibleAiAdapter.class);
+
+    /** Antwort an den Nutzer, wenn ein {@code before_tool_call}-Hook das Werkzeug sperrt. */
+    private static final String BLOCKED_BY_HOOK = "Tool-Aufruf blockiert durch Hook.";
 
     private final OpenAiProperties properties;
     private final HttpClient httpClient;
@@ -189,6 +193,17 @@ public class OpenAiCompatibleAiAdapter implements AiProviderPort {
                         toolArgs.add(tc.path("function").path("arguments").asText("{}"));
                     }
                     messages.add(mapper.convertValue(am, Map.class));
+                    // before_tool_call: blockiert ein Hook einen Aufruf, laeuft kein Werkzeug
+                    // dieses Batches — wie im Ollama-Adapter endet der Lauf mit einer Antwort.
+                    if (hookCallback != null) {
+                        HookResult blocked = firstBlockingHook(toolNames, toolArgs);
+                        if (blocked != null) {
+                            log.info("Tool-Aufruf blockiert durch Hook '{}': {}",
+                                    blocked.hookName(), blocked.output());
+                            finalContent = BLOCKED_BY_HOOK;
+                            break;
+                        }
+                    }
                     // execute tools
                     for (int j = 0; j < toolNames.size(); j++) {
                         String tname = toolNames.get(j);
@@ -196,6 +211,9 @@ public class OpenAiCompatibleAiAdapter implements AiProviderPort {
                         String tid = toolIds.get(j);
                         String result = executeTool(tname, targs);
                         invocations.add(new ToolInvocation(tname, targs, result));
+                        if (hookCallback != null) {
+                            hookCallback.afterToolCall(tname, result);
+                        }
                         Map<String, Object> tm = new java.util.LinkedHashMap<>();
                         tm.put("role", "tool");
                         tm.put("tool_call_id", tid);
@@ -227,6 +245,17 @@ public class OpenAiCompatibleAiAdapter implements AiProviderPort {
         }
         return new AgentResponse(finalContent, java.time.Instant.now(), invocations, iterations, command.contextId(),
                 usage);
+    }
+
+    /** Erster blockierender Hook eines Tool-Batches, oder {@code null}, wenn alle erlauben. */
+    private HookResult firstBlockingHook(List<String> toolNames, List<String> toolArgs) {
+        for (int i = 0; i < toolNames.size(); i++) {
+            HookResult result = hookCallback.beforeToolCall(toolNames.get(i), toolArgs.get(i));
+            if (!result.allowed()) {
+                return result;
+            }
+        }
+        return null;
     }
 
     private HttpResponse<String> send(String body) throws IOException, InterruptedException {
