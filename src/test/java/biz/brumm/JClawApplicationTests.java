@@ -70,11 +70,16 @@ class JClawApplicationTests {
     @Test
     void schemaMigrationIsWiredAndApplied() {
         assertThat(flyway.info().current()).isNotNull();
-        assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("1");
+        assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("2");
         assertThat(flyway.info().pending()).isEmpty();
         assertThat(jdbc.queryForObject(
                 "SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_NAME = 'SESSION'", Integer.class))
                 .isEqualTo(1);
+        // V2: Token-Zaehler pro Session.
+        assertThat(jdbc.queryForObject(
+                "SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_NAME = 'SESSION' "
+                        + "AND COLUMN_NAME IN ('PROMPT_TOKENS', 'COMPLETION_TOKENS')", Integer.class))
+                .isEqualTo(2);
     }
 
     @Test

@@ -47,6 +47,18 @@ class SessionRestControllerTest {
     }
 
     @Test
+    void listSessionsReturnsTheTokenTotals() throws Exception {
+        Instant now = Instant.parse("2026-08-16T10:00:00Z");
+        Session session = new Session("s1", "Test", null, now, now, now, 1500, 420);
+        when(sessionService.listSessions()).thenReturn(List.of(session));
+
+        mockMvc.perform(get("/api/v1/sessions"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].promptTokens").value(1500))
+                .andExpect(jsonPath("$[0].completionTokens").value(420));
+    }
+
+    @Test
     void listSessionsByGroupReturnsFilteredSessions() throws Exception {
         Session session = new Session("s1", "Test", "work",
                 Instant.parse("2026-08-16T10:00:00Z"),

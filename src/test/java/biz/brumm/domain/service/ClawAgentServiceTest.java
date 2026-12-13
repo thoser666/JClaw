@@ -8,6 +8,7 @@ import biz.brumm.domain.model.AgentCommand;
 import biz.brumm.domain.model.AgentResponse;
 import biz.brumm.domain.model.Session;
 import biz.brumm.domain.model.Skill;
+import biz.brumm.domain.model.TokenUsage;
 import biz.brumm.domain.port.out.AiProviderPort;
 import biz.brumm.domain.port.out.ConversationStore;
 import biz.brumm.domain.port.out.PluginHookDispatcher;
@@ -15,6 +16,7 @@ import biz.brumm.domain.port.out.SessionStore;
 import biz.brumm.domain.port.out.SkillProvider;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
@@ -28,6 +30,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -75,6 +78,28 @@ class ClawAgentServiceTest {
         assertThat(result.content()).isEqualTo("Antwort");
         assertThat(result.sessionId()).isEqualTo("ctx-1");
         verify(aiProviderPort).execute(any(AgentCommand.class), contains("JClaw"), eq(8));
+    }
+
+    @Test
+    void handleAddsTokenUsageToTheSessionAndReturnsIt() {
+        ClawAgentProperties properties = new ClawAgentProperties(8, 10);
+        ClawAgentService service = new ClawAgentService(aiProviderPort, properties,
+                new SkillProperties("./skills", List.of()), skillProvider, sessionService(), pluginHooks);
+        Instant now = Instant.parse("2026-12-13T10:00:00Z");
+        when(skillProvider.findAll()).thenReturn(List.of());
+        when(sessionStore.findById("ctx-1"))
+                .thenReturn(Optional.of(new Session("ctx-1", "Test", now, now, now, 100, 50)));
+        when(sessionStore.save(any())).thenAnswer(invocation -> invocation.getArgument(0));
+        when(aiProviderPort.execute(any(AgentCommand.class), any(String.class), eq(8)))
+                .thenReturn(new AgentResponse("Antwort", now, List.of(), 2, null, new TokenUsage(30, 12)));
+
+        AgentResponse result = service.handle(new AgentCommand("Aufgabe", "ctx-1"));
+
+        assertThat(result.usage()).isEqualTo(new TokenUsage(30, 12));
+        ArgumentCaptor<Session> saved = ArgumentCaptor.forClass(Session.class);
+        verify(sessionStore, atLeastOnce()).save(saved.capture());
+        assertThat(saved.getValue().promptTokens()).isEqualTo(130);
+        assertThat(saved.getValue().completionTokens()).isEqualTo(62);
     }
 
     @Test
