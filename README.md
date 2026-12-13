@@ -836,6 +836,19 @@ Lifecycle-Hooks via `HOOK.md`-Scripts:
 * **Priorität:** Hooks werden absteigend nach `priority` ausgeführt (höher = früher)
 * **Timeout:** `jclaw.hooks.script-timeout` (Standard: 30s)
 
+### Wiederholversuche fuer Modell-Aufrufe
+
+Antwortet der Provider kurz nicht — Neustart, Timeout oder 5xx —, wiederholt JClaw den Modell-Aufruf statt den Lauf abzubrechen:
+
+| Property | Standard | Bedeutung |
+|---|---|---|
+| `jclaw.ai.retry.max-attempts` | `3` | Versuche insgesamt, mindestens 1 |
+| `jclaw.ai.retry.backoff` | `500ms` | Pause vor dem zweiten Versuch; sie verdoppelt sich je Versuch (500 ms, 1000 ms, ...) |
+
+* **Wiederholt werden:** Netzwerkfehler, Timeouts, HTTP 429 und 5xx.
+* **Nicht wiederholt werden:** 4xx (falscher Schluessel, ungueltige Anfrage), ungueltige Argumente und eine Unterbrechung des Threads.
+* **Umfang:** Chat-Aufrufe und Compaction. Werkzeuge werden nicht wiederholt, weil sie Nebenwirkungen haben koennen.
+
 ### Compaction (P1-10)
 
 LLM-basierte Kontext-Kompression für lange Konversationen:

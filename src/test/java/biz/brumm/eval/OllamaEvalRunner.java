@@ -9,6 +9,7 @@ import biz.brumm.domain.port.out.HookCallback;
 import biz.brumm.domain.port.out.ToolPolicy;
 import biz.brumm.domain.service.CompactionService;
 import biz.brumm.infrastructure.adapter.out.ai.LlmCompactionService;
+import biz.brumm.infrastructure.adapter.out.ai.ModelCallRetry;
 import biz.brumm.infrastructure.adapter.out.ai.OllamaAiAdapter;
 import org.springframework.ai.chat.memory.ChatMemory;
 import org.springframework.ai.chat.messages.AssistantMessage;
@@ -20,6 +21,7 @@ import org.springframework.ai.model.tool.DefaultToolCallingManager;
 import org.springframework.ai.model.tool.ToolCallingChatOptions;
 import org.springframework.ai.model.tool.ToolCallingManager;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -44,7 +46,8 @@ final class OllamaEvalRunner implements EvalRunner {
         this.adapter = new OllamaAiAdapter(model, TOOL_CALLING_MANAGER, tools,
                 EvalRunner.provider(null), memory, policy,
                 EvalRunner.provider(hooks), EvalRunner.provider(compaction),
-                EvalRunner.provider(null), EvalRunner.provider(null));
+                EvalRunner.provider(null), EvalRunner.provider(null),
+                new ModelCallRetry(new biz.brumm.config.AiRetryProperties(3, Duration.ofMillis(1))));
     }
 
     private static ChatResponse toChatResponse(EvalStep step) {
