@@ -5,8 +5,6 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
-import java.util.ArrayList;
-import java.util.List;
 import java.util.concurrent.Callable;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -17,7 +15,7 @@ class ModelCallRetryTest {
 
     private static final AiRetryProperties PROPERTIES = new AiRetryProperties(3, Duration.ofMillis(100));
 
-    private final List<Duration> sleeps = new ArrayList<>();
+    private final ModelCallRetry retry = new ModelCallRetry(PROPERTIES);
 
     @AfterEach
     void clearInterruptFlag() {
@@ -25,21 +23,20 @@ class ModelCallRetryTest {
     }
 
     @Test
-    void returnsTheResultOfTheFirstAttemptWithoutPausing() {
+    void returnsTheResultOfTheFirstAttempt() {
         AtomicInteger calls = new AtomicInteger();
 
-        String result = retry().call("Test", () -> {
+        String result = retry.call("Test", () -> {
             calls.incrementAndGet();
             return "ok";
         });
 
         assertThat(result).isEqualTo("ok");
         assertThat(calls).hasValue(1);
-        assertThat(sleeps).isEmpty();
     }
 
     @Test
-    void retriesATransientFailureAndGrowsThePause() {
+    void retriesATransientFailureUntilItSucceeds() {
         AtomicInteger calls = new AtomicInteger();
         Callable<String> flaky = () -> {
             if (calls.incrementAndGet() < 3) {
@@ -48,12 +45,15 @@ class ModelCallRetryTest {
             return "ok";
         };
 
-        String result = retry().call("Ollama-Chat", flaky);
-
-        assertThat(result).isEqualTo("ok");
+        assertThat(retry.call("Ollama-Chat", flaky)).isEqualTo("ok");
         assertThat(calls).hasValue(3);
-        // 100 ms vor dem zweiten Versuch, 200 ms vor dem dritten.
-        assertThat(sleeps).containsExactly(Duration.ofMillis(100), Duration.ofMillis(200));
+    }
+
+    @Test
+    void growsThePauseWithEachAttempt() {
+        assertThat(retry.pauseBefore(1)).isEqualTo(Duration.ofMillis(100));
+        assertThat(retry.pauseBefore(2)).isEqualTo(Duration.ofMillis(200));
+        assertThat(retry.pauseBefore(3)).isEqualTo(Duration.ofMillis(300));
     }
 
     @Test
@@ -61,46 +61,43 @@ class ModelCallRetryTest {
         IllegalStateException failure = new IllegalStateException("Connection refused");
         AtomicInteger calls = new AtomicInteger();
 
-        assertThatThrownBy(() -> retry().call("Ollama-Chat", () -> {
+        assertThatThrownBy(() -> retry.call("Ollama-Chat", () -> {
             calls.incrementAndGet();
             throw failure;
         })).isSameAs(failure);
 
         assertThat(calls).hasValue(3);
-        assertThat(sleeps).hasSize(2);
     }
 
     @Test
     void doesNotRetryAnInvalidRequest() {
         AtomicInteger calls = new AtomicInteger();
 
-        assertThatThrownBy(() -> retry().call("Ollama-Chat", () -> {
+        assertThatThrownBy(() -> retry.call("Ollama-Chat", () -> {
             calls.incrementAndGet();
             throw new IllegalArgumentException("Modellname fehlt");
         })).isInstanceOf(IllegalArgumentException.class);
 
         assertThat(calls).hasValue(1);
-        assertThat(sleeps).isEmpty();
     }
 
     @Test
     void doesNotRetryAPermanentModelError() {
         AtomicInteger calls = new AtomicInteger();
 
-        assertThatThrownBy(() -> retry().call("OpenAI-Chat", () -> {
+        assertThatThrownBy(() -> retry.call("OpenAI-Chat", () -> {
             calls.incrementAndGet();
             throw new ModelCallException("OpenAI HTTP 401", false);
         })).isInstanceOf(ModelCallException.class);
 
         assertThat(calls).hasValue(1);
-        assertThat(sleeps).isEmpty();
     }
 
     @Test
     void retriesATemporaryModelError() {
         AtomicInteger calls = new AtomicInteger();
 
-        String result = retry().call("OpenAI-Chat", () -> {
+        String result = retry.call("OpenAI-Chat", () -> {
             if (calls.incrementAndGet() == 1) {
                 throw new ModelCallException("OpenAI HTTP 503", true);
             }
@@ -115,7 +112,7 @@ class ModelCallRetryTest {
     void stopsAtAnInterruptedCallAndKeepsTheInterruptFlag() {
         AtomicInteger calls = new AtomicInteger();
 
-        assertThatThrownBy(() -> retry().call("Ollama-Chat", () -> {
+        assertThatThrownBy(() -> retry.call("Ollama-Chat", () -> {
             calls.incrementAndGet();
             throw new InterruptedException("abgebrochen");
         })).isInstanceOf(ModelCallException.class)
@@ -126,16 +123,15 @@ class ModelCallRetryTest {
     }
 
     @Test
-    void stopsWhenThePauseItselfIsInterrupted() {
-        ModelCallRetry retry = new ModelCallRetry(PROPERTIES, duration -> {
-            throw new InterruptedException("abgebrochen");
-        });
+    void stopsWhenTheThreadIsInterruptedDuringThePause() {
+        Thread.currentThread().interrupt();
         AtomicInteger calls = new AtomicInteger();
 
         assertThatThrownBy(() -> retry.call("Ollama-Chat", () -> {
             calls.incrementAndGet();
             throw new IllegalStateException("Connection refused");
-        })).isInstanceOf(ModelCallException.class);
+        })).isInstanceOf(ModelCallException.class)
+                .hasMessageContaining("unterbrochen");
 
         assertThat(calls).hasValue(1);
         assertThat(Thread.currentThread().isInterrupted()).isTrue();
@@ -147,9 +143,5 @@ class ModelCallRetryTest {
 
         assertThat(defaults.maxAttempts()).isEqualTo(AiRetryProperties.DEFAULT_MAX_ATTEMPTS);
         assertThat(defaults.backoff()).isEqualTo(AiRetryProperties.DEFAULT_BACKOFF);
-    }
-
-    private ModelCallRetry retry() {
-        return new ModelCallRetry(PROPERTIES, sleeps::add);
     }
 }

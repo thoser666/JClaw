@@ -3,7 +3,6 @@ package biz.brumm.infrastructure.adapter.out.ai;
 import biz.brumm.config.AiRetryProperties;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import java.io.InterruptedIOException;
@@ -23,25 +22,12 @@ public class ModelCallRetry {
 
     private static final Logger log = LoggerFactory.getLogger(ModelCallRetry.class);
 
-    /** Testbarer Ersatz fuer {@link Thread#sleep(long)}. */
-    @FunctionalInterface
-    interface Sleeper {
-        void sleep(Duration duration) throws InterruptedException;
-    }
-
     private final int maxAttempts;
     private final Duration backoff;
-    private final Sleeper sleeper;
 
-    @Autowired
     public ModelCallRetry(AiRetryProperties properties) {
-        this(properties, duration -> Thread.sleep(duration));
-    }
-
-    ModelCallRetry(AiRetryProperties properties, Sleeper sleeper) {
         this.maxAttempts = Math.max(1, properties.maxAttempts());
         this.backoff = properties.backoff();
-        this.sleeper = sleeper;
     }
 
     /**
@@ -63,7 +49,7 @@ public class ModelCallRetry {
                     log.warn("{} fehlgeschlagen nach {} Versuch(en): {}", description, attempt, reason(e));
                     throw asRuntime(description, e);
                 }
-                Duration pause = backoff.multipliedBy(attempt);
+                Duration pause = pauseBefore(attempt);
                 log.warn("{} fehlgeschlagen (Versuch {}/{}): {}. Neuer Versuch in {} ms.",
                         description, attempt, maxAttempts, reason(e), pause.toMillis());
                 if (!pause(description, pause)) {
@@ -73,15 +59,9 @@ public class ModelCallRetry {
         }
     }
 
-    private boolean pause(String description, Duration duration) {
-        try {
-            sleeper.sleep(duration);
-            return true;
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            log.warn("{}: Wartezeit unterbrochen, kein weiterer Versuch.", description);
-            return false;
-        }
+    /** Wartezeit vor dem naechsten Versuch; waechst linear mit der Versuchsnummer. */
+    Duration pauseBefore(int attempt) {
+        return backoff.multipliedBy(attempt);
     }
 
     static boolean isRetryable(Exception e) {
@@ -96,6 +76,17 @@ public class ModelCallRetry {
         }
         // Spring AI kennzeichnet endgueltige Fehler (z. B. 4xx) mit diesem Typ.
         return !e.getClass().getName().endsWith("NonTransientAiException");
+    }
+
+    private boolean pause(String description, Duration duration) {
+        try {
+            Thread.sleep(duration);
+            return true;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            log.warn("{}: Wartezeit unterbrochen, kein weiterer Versuch.", description);
+            return false;
+        }
     }
 
     private static RuntimeException asRuntime(String description, Exception e) {
