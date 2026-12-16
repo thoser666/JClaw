@@ -5,6 +5,7 @@ import biz.brumm.config.SkillProperties;
 import biz.brumm.domain.model.AgentCommand;
 import biz.brumm.domain.model.AgentResponse;
 import biz.brumm.domain.model.Session;
+import biz.brumm.domain.model.SessionGoal;
 import biz.brumm.domain.model.Skill;
 import biz.brumm.domain.port.in.ExecuteTaskUseCase;
 import biz.brumm.domain.port.out.AiProviderPort;
@@ -17,6 +18,7 @@ import org.springframework.stereotype.Service;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 
 @Service
@@ -37,22 +39,26 @@ public class ClawAgentService implements ExecuteTaskUseCase {
     private final SkillProvider skillProvider;
     private final SessionService sessionService;
     private final PluginHookDispatcher pluginHooks;
+    private final GoalService goalService;
 
     public ClawAgentService(AiProviderPort aiProviderPort, ClawAgentProperties properties,
                             SkillProperties skillProperties, SkillProvider skillProvider,
-                            SessionService sessionService, PluginHookDispatcher pluginHooks) {
+                            SessionService sessionService, PluginHookDispatcher pluginHooks,
+                            GoalService goalService) {
         this.aiProviderPort = aiProviderPort;
         this.properties = properties;
         this.skillProperties = skillProperties;
         this.skillProvider = skillProvider;
         this.sessionService = sessionService;
         this.pluginHooks = pluginHooks;
+        this.goalService = goalService;
     }
 
     @Override
     public AgentResponse handle(AgentCommand command) {
         String effectiveContextId = command.contextId();
         String sessionId = null;
+        long sessionTokens = 0;
 
         if (effectiveContextId != null && !effectiveContextId.isBlank()) {
             Session session = sessionService.findSession(effectiveContextId).orElse(null);
@@ -66,6 +72,12 @@ public class ClawAgentService implements ExecuteTaskUseCase {
                 session = sessionService.createSession(effectiveContextId);
             }
             sessionId = session.sessionId();
+            sessionTokens = session.totalTokens();
+        }
+
+        Optional<AgentResponse> budgetBlock = budgetBlockResponse(sessionId, sessionTokens);
+        if (budgetBlock.isPresent()) {
+            return budgetBlock.get();
         }
 
         String resolvedContextId = effectiveContextId;
@@ -88,22 +100,51 @@ public class ClawAgentService implements ExecuteTaskUseCase {
         pluginHooks.dispatch("before_agent_finalize",
                 Map.of("agent", "jclaw", "sessionId", sessionId == null ? "" : sessionId));
 
-        AgentResponse finalResponse;
-        if (sessionId != null) {
-            sessionService.touchSession(sessionId, command.prompt());
-            // Der Verbrauch eines Turns geht sonst mit der Antwort verloren: pro Session aufsummieren.
-            sessionService.recordUsage(sessionId, rawResponse.usage());
-            finalResponse = new AgentResponse(rawResponse.content(), rawResponse.timestamp(),
-                    rawResponse.toolInvocations(), rawResponse.iterations(), sessionId, rawResponse.usage());
-        } else {
-            finalResponse = rawResponse;
-        }
+        AgentResponse finalResponse = sessionId == null
+                ? rawResponse
+                : recordSessionTurn(sessionId, sessionTokens, command.prompt(), rawResponse);
 
         // agent_end (OpenClaw): beobachtet nach Abschluss des Agent-Laufs.
         pluginHooks.dispatch("agent_end",
                 Map.of("agent", "jclaw", "sessionId", sessionId == null ? "" : sessionId,
                         "iterations", finalResponse.iterations(), "timestamp", Instant.now().toString()));
         return finalResponse;
+    }
+
+    /**
+     * Prüft das Token-Budget des Session-Ziels vor dem Lauf. Ist es erreicht, wird ein noch
+     * aktives Ziel auf {@code budget_limited} gesetzt und die Block-Antwort geliefert.
+     */
+    private Optional<AgentResponse> budgetBlockResponse(String sessionId, long sessionTokens) {
+        if (sessionId == null) {
+            return Optional.empty();
+        }
+        Optional<SessionGoal> limitingGoal = goalService.enforceTokenBudget(sessionId, sessionTokens);
+        if (limitingGoal.isEmpty()) {
+            return Optional.empty();
+        }
+        long budget = limitingGoal.get().tokenBudget();
+        log.warn("Agent-Lauf für Session '{}' blockiert: Token-Budget des Ziels erreicht ({} von {} Tokens).",
+                sessionId, sessionTokens, budget);
+        return Optional.of(new AgentResponse("Token-Budget des Ziels erreicht (" + sessionTokens + " von " + budget
+                + " Tokens verbraucht). Lauf ohne Modellaufruf abgebrochen.",
+                Instant.now(), List.of(), 0, sessionId));
+    }
+
+    /** Baut die Antwort mit Session-Bezug, summiert den Verbrauch und setzt das Budget durch. */
+    private AgentResponse recordSessionTurn(String sessionId, long tokensBefore, String prompt, AgentResponse response) {
+        sessionService.touchSession(sessionId, prompt);
+        // Der Verbrauch eines Turns geht sonst mit der Antwort verloren: pro Session aufsummieren.
+        sessionService.recordUsage(sessionId, response.usage());
+        long usedTokens = tokensBefore + response.usage().totalTokens();
+        Optional<SessionGoal> limitedGoal = goalService.enforceTokenBudget(sessionId, usedTokens);
+        if (limitedGoal.isPresent()) {
+            log.warn("Token-Budget des Ziels für Session '{}' erreicht: {} von {} Tokens. "
+                            + "Ziel auf budget_limited gesetzt; weitere Läufe werden blockiert.",
+                    sessionId, usedTokens, limitedGoal.get().tokenBudget());
+        }
+        return new AgentResponse(response.content(), response.timestamp(), response.toolInvocations(),
+                response.iterations(), sessionId, response.usage());
     }
 
     private String buildSystemPrompt() {

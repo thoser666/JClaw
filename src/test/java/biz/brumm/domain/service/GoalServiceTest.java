@@ -37,6 +37,59 @@ class GoalServiceTest {
         return new SessionGoal(sessionId, "Ziel", GoalStatus.ACTIVE, null, null, now, null);
     }
 
+    private SessionGoal goalWithBudget(String sessionId, GoalStatus status, Long budget) {
+        Instant now = Instant.parse("2026-09-01T08:00:00Z");
+        return new SessionGoal(sessionId, "Ziel", status, null, budget, now, null);
+    }
+
+    @Test
+    void enforceTokenBudgetMarksAnActiveGoalAtItsBudget() {
+        givenExistingGoal("s1", goalWithBudget("s1", GoalStatus.ACTIVE, 1000L));
+
+        Optional<SessionGoal> limited = goalService.enforceTokenBudget("s1", 1000L);
+
+        assertThat(limited).isPresent();
+        assertThat(limited.get().status()).isEqualTo(GoalStatus.BUDGET_LIMITED);
+        assertThat(limited.get().statusNote()).contains("1000");
+        verify(goalStore).save(any(SessionGoal.class));
+    }
+
+    @Test
+    void enforceTokenBudgetLeavesAnActiveGoalUnderBudgetAlone() {
+        givenExistingGoal("s1", goalWithBudget("s1", GoalStatus.ACTIVE, 1000L));
+
+        assertThat(goalService.enforceTokenBudget("s1", 999L)).isEmpty();
+
+        verify(goalStore, never()).save(any(SessionGoal.class));
+    }
+
+    @Test
+    void enforceTokenBudgetReportsAnAlreadyLimitedGoalWithoutSavingAgain() {
+        givenExistingGoal("s1", goalWithBudget("s1", GoalStatus.BUDGET_LIMITED, 100L));
+
+        Optional<SessionGoal> limited = goalService.enforceTokenBudget("s1", 500L);
+
+        assertThat(limited).isPresent();
+        assertThat(limited.get().status()).isEqualTo(GoalStatus.BUDGET_LIMITED);
+        verify(goalStore, never()).save(any(SessionGoal.class));
+    }
+
+    @Test
+    void enforceTokenBudgetIgnoresGoalsWithoutBudgetOrWithOtherStatus() {
+        assertThat(goalService.enforceTokenBudget("s1", 500L)).isEmpty();
+
+        givenExistingGoal("s1", activeGoal("s1"));
+        assertThat(goalService.enforceTokenBudget("s1", 1_000_000L)).isEmpty();
+
+        givenExistingGoal("s1", goalWithBudget("s1", GoalStatus.PAUSED, 100L));
+        assertThat(goalService.enforceTokenBudget("s1", 500L)).isEmpty();
+
+        givenExistingGoal("s1", goalWithBudget("s1", GoalStatus.COMPLETE, 100L));
+        assertThat(goalService.enforceTokenBudget("s1", 500L)).isEmpty();
+
+        verify(goalStore, never()).save(any(SessionGoal.class));
+    }
+
     @Test
     void startGoalCreatesActiveGoal() {
         SessionGoal saved = goalService.startGoal("s1", "Schreibe README", null);

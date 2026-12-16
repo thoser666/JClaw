@@ -778,7 +778,7 @@ Zusätzlich zur Agent-API stehen Gateway-Endpoints zur Verfügung:
 | `/api/v1/cron-jobs/{id}` | DELETE | Cron-Job löschen |
 | `/api/v1/cron-jobs/{id}/execute` | POST | Cron-Job manuell ausführen |
 | `/api/v1/sessions/{id}/goal` | GET | Aktuelles Session-Ziel abfragen (404 ohne Ziel) |
-| `/api/v1/sessions/{id}/goal/start` | POST | Ziel starten (`{"objective": "..."}`; 409 wenn bereits eins existiert) |
+| `/api/v1/sessions/{id}/goal/start` | POST | Ziel starten (`{"objective": "...", "tokenBudget": 100000}`; `tokenBudget` optional; 409 wenn bereits eins existiert) |
 | `/api/v1/sessions/{id}/goal/edit` | POST | Ziel umformulieren (`{"objective": "..."}`) |
 | `/api/v1/sessions/{id}/goal/pause` | POST | Ziel pausieren |
 | `/api/v1/sessions/{id}/goal/resume` | POST | Ziel fortsetzen (409 nach complete) |
@@ -928,6 +928,7 @@ Wiederkehrende Agent-Jobs mit Cron-Ausdrücken:
 Dauerhaftes Session-Ziel und persistente Folge-Prompts (OpenClaw 2026.8.x):
 
 * **Goals:** ein Ziel pro Session (`session_goal`-Tabelle, überlebt Gateway-Neustarts), Statusmaschine `active/paused/blocked/budget_limited/usage_limited/complete` (`complete` ist terminal), REST-Spiegel `/api/v1/sessions/{id}/goal` von `/goal start|edit|pause|resume|block|complete|clear`
+* **Token-Budget wird durchgesetzt:** Gezählt wird der Gesamtverbrauch der Session (Prompt- plus Completion-Tokens aus der Tabelle `session`). Erreicht ein Lauf das `tokenBudget`, bleibt seine Antwort erhalten, das Ziel wechselt auf `budget_limited` (Statusnotiz mit Verbrauch und Budget), und der nächste Lauf bricht vor dem Modellaufruf mit „Token-Budget des Ziels erreicht (…)" ab. Pausierte, blockierte und abgeschlossene Ziele begrenzen nicht. `resume` hebt das Budget nicht auf; erst `clear` mit neuem Ziel oder ein Session-Reset (neue Session, Zähler bei 0) erlaubt wieder Läufe. Ziel und Zähler liegen in der Datenbank, die Grenze gilt also auch nach einem Neustart.
 * **Model-Tools (OpenClaw-Spiegel):** `get_goal` (Status/Objective/Budget lesen), `create_goal` (nur auf ausdrücklichen Wunsch, optionales positives `token_budget`), `update_goal` (`complete`/`blocked` + optionale Notiz) — Pause/Resume/Clear bleiben Operator-/Session-Controls
 * **Session-Reset-Cleanup:** Auto-Reset (daily/idle), Session-Löschung und Session-Neuanlage löschen das Session-Ziel — kein verwaistes `session_goal` (OpenClaw: `/new` und `/reset` starten frischen Session-Kontext)
 * **Goal-Composer-UI:** Control-UI-Panel „Ziele" mit Laden/Start/Edit/Pause/Resume/Block/Complete/Clear (Enter lädt, 404 zeigt „kein Ziel"), Session-Kachel-Shortcut „Ziel"; Rendering ausschließlich über `textContent` (geprüft von `ControlUiResourceTest`, Spiegel-Test 983-987)

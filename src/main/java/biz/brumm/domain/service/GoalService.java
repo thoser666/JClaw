@@ -28,6 +28,30 @@ public class GoalService {
         return goalStore.findBySessionId(sessionId);
     }
 
+    /**
+     * Setzt das Token-Budget eines Ziels durch. Gezählt wird der Gesamtverbrauch der Session
+     * (Prompt plus Completion). Hat ein aktives Ziel sein Budget erreicht (Verbrauch >= Budget),
+     * wird es auf {@link GoalStatus#BUDGET_LIMITED} gesetzt; die Statusnotiz nennt Verbrauch und
+     * Budget. Pausierte, blockierte und abgeschlossene Ziele bleiben unberührt.
+     *
+     * @return das Ziel, das den Lauf begrenzt (auch ein bereits budgetbegrenztes), oder leer
+     */
+    public Optional<SessionGoal> enforceTokenBudget(String sessionId, long usedTokens) {
+        SessionGoal goal = goalStore.findBySessionId(sessionId).orElse(null);
+        if (goal == null || goal.tokenBudget() == null || usedTokens < goal.tokenBudget()) {
+            return Optional.empty();
+        }
+        if (goal.status() == GoalStatus.BUDGET_LIMITED) {
+            return Optional.of(goal);
+        }
+        if (goal.status() != GoalStatus.ACTIVE) {
+            return Optional.empty();
+        }
+        return Optional.of(goalStore.save(goal.withStatus(GoalStatus.BUDGET_LIMITED,
+                "Token-Budget erreicht: " + usedTokens + " von " + goal.tokenBudget() + " Tokens.",
+                Instant.now())));
+    }
+
     public SessionGoal startGoal(String sessionId, String objective, Long tokenBudget) {
         requireNonBlank(sessionId, "Session-ID darf nicht leer sein.");
         requireNonBlank(objective, "Objective darf nicht leer sein.");
