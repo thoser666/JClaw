@@ -21,6 +21,7 @@ import org.springframework.ai.chat.memory.InMemoryChatMemoryRepository;
 import org.springframework.ai.chat.memory.MessageWindowChatMemory;
 import org.springframework.ai.chat.messages.UserMessage;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Stream;
@@ -32,9 +33,8 @@ import static org.assertj.core.api.Assertions.assertThat;
  * (skriptbares {@code ChatModel}) und OpenAI-kompatibel (skriptbarer HTTP-Endpunkt) —, damit
  * Unterschiede zwischen den Adaptern auffallen. Ein Skript, ein Testkörper, zwei Adapter.
  * <p>
- * Zwei Szenarien laufen nur gegen Ollama, weil der OpenAI-Adapter die Eigenschaft nicht hat:
- * Tool-Hooks werden dort nicht ausgewertet, und ein überschrittenes Iterationslimit endet dort
- * ohne Ausnahme.
+ * Ein Szenario läuft nur gegen Ollama: Der OpenAI-Adapter wirft bei erschöpftem Iterationslimit
+ * keine Ausnahme, deshalb prüft die Spawn-Tiefe die Begrenzung nur dort.
  */
 class AgentEvalScenariosTest {
 
@@ -242,14 +242,15 @@ class AgentEvalScenariosTest {
         }
     }
 
-    // --- Nur Ollama: Eigenschaften, die der OpenAI-Adapter nicht hat -----------------
+    // --- Tool-Hooks ---------------------------------------------------------------
 
     /**
-     * Tool-Hooks: Der OpenAI-Adapter wertet {@code before_tool_call} nicht aus, deshalb läuft
-     * dieses Szenario nur gegen Ollama.
+     * Blockiert {@code before_tool_call} das Werkzeug, laeuft es nicht: kein Zugriff auf das
+     * Werkzeug, keine Tool-Invocation, und der Lauf endet mit einer normalen Antwort.
      */
-    @Test
-    void hookBlockStopsToolExecutionBeforeTheToolRuns() {
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("providers")
+    void hookBlockStopsToolExecutionBeforeTheToolRuns(EvalRunner.Provider provider) {
         EvalProbeTool probe = new EvalProbeTool();
         HookCallback blockingHook = new HookCallback() {
             @Override
@@ -270,7 +271,7 @@ class AgentEvalScenariosTest {
             }
         };
 
-        try (EvalRunner runner = runner(EvalRunner.Provider.OLLAMA, List.of(
+        try (EvalRunner runner = runner(provider, List.of(
                 EvalStep.toolCall(EvalProbeTool.NAME, "{\"value\":\"gesperrt\"}")),
                 List.of(probe), name -> true, blockingHook, null, newMemory())) {
 
@@ -283,6 +284,49 @@ class AgentEvalScenariosTest {
             assertThat(runner.modelCalls()).isEqualTo(1);
         }
     }
+
+    /**
+     * {@code after_tool_call} bekommt Name und Ergebnis des ausgeführten Werkzeugs — in beiden
+     * Adaptern. Das genaue Ergebnisformat ist Provider-Sache, deshalb prüft der Test nur Name
+     * und Anzahl.
+     */
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("providers")
+    void afterToolCallHookSeesTheToolResult(EvalRunner.Provider provider) {
+        EvalProbeTool probe = new EvalProbeTool();
+        List<String> afterHookCalls = new ArrayList<>();
+        HookCallback recordingHook = new HookCallback() {
+            @Override
+            public List<HookResult> executeStage(String stage, HookContext context) {
+                return List.of();
+            }
+
+            @Override
+            public HookResult beforeToolCall(String toolName, String toolArgs) {
+                return HookResult.proceed("eval-recorder");
+            }
+
+            @Override
+            public void afterToolCall(String toolName, String result) {
+                afterHookCalls.add(toolName + "|" + result);
+            }
+        };
+
+        try (EvalRunner runner = runner(provider, List.of(
+                EvalStep.toolCall(EvalProbeTool.NAME, "{\"value\":\"beobachtet\"}"),
+                EvalStep.answer("Fertig")),
+                List.of(probe), name -> true, recordingHook, null, newMemory())) {
+
+            AgentResponse response = runner.run("Probe bitte", null, 5);
+
+            assertThat(response.content()).isEqualTo("Fertig");
+            assertThat(probe.calls()).isEqualTo(1);
+            assertThat(afterHookCalls).hasSize(1);
+            assertThat(afterHookCalls.get(0)).startsWith(EvalProbeTool.NAME + "|");
+        }
+    }
+
+    // --- Nur Ollama: Eigenschaften, die der OpenAI-Adapter nicht hat -----------------
 
     /**
      * Spawn-Tiefe: Der OpenAI-Adapter wirft bei erschöpftem Iterationslimit keine Ausnahme,
