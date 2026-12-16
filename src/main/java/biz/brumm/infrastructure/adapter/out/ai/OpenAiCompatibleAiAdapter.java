@@ -193,16 +193,11 @@ public class OpenAiCompatibleAiAdapter implements AiProviderPort {
                         toolArgs.add(tc.path("function").path("arguments").asText("{}"));
                     }
                     messages.add(mapper.convertValue(am, Map.class));
-                    // before_tool_call: blockiert ein Hook einen Aufruf, laeuft kein Werkzeug
+                    // before_tool_call: blockiert ein Hook einen Aufruf, läuft kein Werkzeug
                     // dieses Batches — wie im Ollama-Adapter endet der Lauf mit einer Antwort.
-                    if (hookCallback != null) {
-                        HookResult blocked = firstBlockingHook(toolNames, toolArgs);
-                        if (blocked != null) {
-                            log.info("Tool-Aufruf blockiert durch Hook '{}': {}",
-                                    blocked.hookName(), blocked.output());
-                            finalContent = BLOCKED_BY_HOOK;
-                            break;
-                        }
+                    if (hookCallback != null && isBlockedByHook(toolNames, toolArgs)) {
+                        finalContent = BLOCKED_BY_HOOK;
+                        break;
                     }
                     // execute tools
                     for (int j = 0; j < toolNames.size(); j++) {
@@ -247,15 +242,17 @@ public class OpenAiCompatibleAiAdapter implements AiProviderPort {
                 usage);
     }
 
-    /** Erster blockierender Hook eines Tool-Batches, oder {@code null}, wenn alle erlauben. */
-    private HookResult firstBlockingHook(List<String> toolNames, List<String> toolArgs) {
+    /** Führt {@code before_tool_call} für den ganzen Batch aus; true, sobald ein Hook blockiert. */
+    private boolean isBlockedByHook(List<String> toolNames, List<String> toolArgs) {
         for (int i = 0; i < toolNames.size(); i++) {
             HookResult result = hookCallback.beforeToolCall(toolNames.get(i), toolArgs.get(i));
             if (!result.allowed()) {
-                return result;
+                log.info("Tool-Aufruf '{}' blockiert durch Hook '{}': {}", toolNames.get(i),
+                        result.hookName(), result.output());
+                return true;
             }
         }
-        return null;
+        return false;
     }
 
     private HttpResponse<String> send(String body) throws IOException, InterruptedException {

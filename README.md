@@ -24,7 +24,7 @@ Aufgebaut ist die Anwendung strikt **hexagonal** (Ports and Adapters): Die Kern-
 | **Kanäle** | 13 Adapter: Telegram, Slack, Discord, WhatsApp, E-Mail, IRC, Mattermost, Google Chat, Feishu, Synology Chat, X, ClickClack, Buzz (Nostr) |
 | **Steuerung** | Control-UI ohne Build-Schritt, 122 REST-Endpoints, Browser-Relais, Computer Use, Talk |
 | **Sicherheit** | Deny-by-Default für alle mächtigen Features, API-Token-Auth, Start-Gate plus Audit-Log für Fernsteuerung |
-| **Qualität** | 1219 Tests, Konformitätstest auf die API-Oberfläche, CI bei jedem Push und Pull Request |
+| **Qualität** | über 1200 Tests, Konformitätstest auf die API-Oberfläche, CI bei jedem Push und Pull Request |
 
 ## Schnellstart
 
@@ -875,7 +875,7 @@ Lifecycle-Hooks via `HOOK.md`-Scripts:
 * **Script-Ausführung:** `ProcessBuilder` mit `JCLAW_HOOK_*`-Umgebungsvariablen; Exit-Code 0 = proceed, alles andere = block
 * **Priorität:** Hooks werden absteigend nach `priority` ausgeführt (höher = früher)
 * **Timeout:** `jclaw.hooks.script-timeout` (Standard: 30s)
-* **Tool-Hooks in beiden Providern:** `before_tool_call` und `after_tool_call` gelten fuer Ollama und OpenAI-kompatible Endpunkte. Blockiert ein Hook, laeuft kein Werkzeug des Aufrufs; der Lauf endet mit der Antwort „Tool-Aufruf blockiert durch Hook."
+* **Tool-Hooks in beiden Providern:** `before_tool_call` und `after_tool_call` gelten für Ollama und OpenAI-kompatible Endpunkte. Blockiert ein Hook, läuft kein Werkzeug des Batches; der Lauf endet mit der Antwort „Tool-Aufruf blockiert durch Hook."
 
 ### Wiederholversuche fuer Modell-Aufrufe
 

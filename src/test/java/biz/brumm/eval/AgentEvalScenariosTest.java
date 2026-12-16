@@ -21,6 +21,7 @@ import org.springframework.ai.chat.memory.InMemoryChatMemoryRepository;
 import org.springframework.ai.chat.memory.MessageWindowChatMemory;
 import org.springframework.ai.chat.messages.UserMessage;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Stream;
@@ -32,9 +33,8 @@ import static org.assertj.core.api.Assertions.assertThat;
  * (skriptbares {@code ChatModel}) und OpenAI-kompatibel (skriptbarer HTTP-Endpunkt) —, damit
  * Unterschiede zwischen den Adaptern auffallen. Ein Skript, ein Testkörper, zwei Adapter.
  * <p>
- * Zwei Szenarien laufen nur gegen Ollama, weil der OpenAI-Adapter die Eigenschaft nicht hat:
- * Tool-Hooks werden dort nicht ausgewertet, und ein überschrittenes Iterationslimit endet dort
- * ohne Ausnahme.
+ * Ein Szenario läuft nur gegen Ollama: Der OpenAI-Adapter wirft bei erschöpftem Iterationslimit
+ * keine Ausnahme, deshalb prüft die Spawn-Tiefe die Begrenzung nur dort.
  */
 class AgentEvalScenariosTest {
 
@@ -286,15 +286,15 @@ class AgentEvalScenariosTest {
     }
 
     /**
-     * {@code after_tool_call} bekommt Name und Ergebnis des ausgefuehrten Werkzeugs — in beiden
-     * Adaptern. Das genaue Ergebnisformat ist Provider-Sache, deshalb prueft der Test nur Name
+     * {@code after_tool_call} bekommt Name und Ergebnis des ausgeführten Werkzeugs — in beiden
+     * Adaptern. Das genaue Ergebnisformat ist Provider-Sache, deshalb prüft der Test nur Name
      * und Anzahl.
      */
     @ParameterizedTest(name = "{0}")
     @MethodSource("providers")
     void afterToolCallHookSeesTheToolResult(EvalRunner.Provider provider) {
         EvalProbeTool probe = new EvalProbeTool();
-        List<String> afterHookCalls = new java.util.concurrent.CopyOnWriteArrayList<>();
+        List<String> afterHookCalls = new ArrayList<>();
         HookCallback recordingHook = new HookCallback() {
             @Override
             public List<HookResult> executeStage(String stage, HookContext context) {
