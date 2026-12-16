@@ -21,4 +21,9 @@ public record Session(String sessionId, String displayName, String group,
                    Instant lastInteractionAt, Instant updatedAt) {
         this(sessionId, displayName, null, sessionStartedAt, lastInteractionAt, updatedAt, 0, 0);
     }
+
+    /** Gesamtverbrauch über alle Turns: Prompt- plus Completion-Tokens. */
+    public long totalTokens() {
+        return promptTokens + completionTokens;
+    }
 }

@@ -37,6 +37,67 @@ class GoalServiceTest {
         return new SessionGoal(sessionId, "Ziel", GoalStatus.ACTIVE, null, null, now, null);
     }
 
+    private SessionGoal goalWithBudget(String sessionId, GoalStatus status, Long budget) {
+        Instant now = Instant.parse("2026-09-01T08:00:00Z");
+        return new SessionGoal(sessionId, "Ziel", status, null, budget, now, null);
+    }
+
+    @Test
+    void exceededBudgetGoalAppliesAtOrAboveBudget() {
+        givenExistingGoal("s1", goalWithBudget("s1", GoalStatus.ACTIVE, 1000L));
+
+        assertThat(goalService.exceededBudgetGoal("s1", 999L)).isEmpty();
+        assertThat(goalService.exceededBudgetGoal("s1", 1000L)).isPresent();
+        assertThat(goalService.exceededBudgetGoal("s1", 1001L)).isPresent();
+    }
+
+    @Test
+    void exceededBudgetGoalNeedsBudgetAndActiveOrBudgetLimitedStatus() {
+        assertThat(goalService.exceededBudgetGoal("s1", 500L)).isEmpty();
+
+        givenExistingGoal("s1", activeGoal("s1"));
+        assertThat(goalService.exceededBudgetGoal("s1", 1_000_000L)).isEmpty();
+
+        givenExistingGoal("s1", goalWithBudget("s1", GoalStatus.PAUSED, 100L));
+        assertThat(goalService.exceededBudgetGoal("s1", 500L)).isEmpty();
+
+        givenExistingGoal("s1", goalWithBudget("s1", GoalStatus.COMPLETE, 100L));
+        assertThat(goalService.exceededBudgetGoal("s1", 500L)).isEmpty();
+
+        givenExistingGoal("s1", goalWithBudget("s1", GoalStatus.BUDGET_LIMITED, 100L));
+        assertThat(goalService.exceededBudgetGoal("s1", 500L)).isPresent();
+    }
+
+    @Test
+    void markBudgetLimitedSetsStatusAndNote() {
+        givenExistingGoal("s1", goalWithBudget("s1", GoalStatus.ACTIVE, 1000L));
+
+        Optional<SessionGoal> marked = goalService.markBudgetLimited("s1", 1200L);
+
+        assertThat(marked).isPresent();
+        assertThat(marked.get().status()).isEqualTo(GoalStatus.BUDGET_LIMITED);
+        assertThat(marked.get().statusNote()).contains("1200", "1000");
+        assertThat(marked.get().tokenBudget()).isEqualTo(1000L);
+        verify(goalStore).save(any(SessionGoal.class));
+    }
+
+    @Test
+    void markBudgetLimitedLeavesOtherCasesAlone() {
+        givenExistingGoal("s1", goalWithBudget("s1", GoalStatus.ACTIVE, 1000L));
+        assertThat(goalService.markBudgetLimited("s1", 999L)).isEmpty();
+
+        givenExistingGoal("s1", activeGoal("s1"));
+        assertThat(goalService.markBudgetLimited("s1", 500L)).isEmpty();
+
+        givenExistingGoal("s1", goalWithBudget("s1", GoalStatus.PAUSED, 100L));
+        assertThat(goalService.markBudgetLimited("s1", 500L)).isEmpty();
+
+        givenExistingGoal("s1", goalWithBudget("s1", GoalStatus.BUDGET_LIMITED, 100L));
+        assertThat(goalService.markBudgetLimited("s1", 500L)).isEmpty();
+
+        verify(goalStore, never()).save(any(SessionGoal.class));
+    }
+
     @Test
     void startGoalCreatesActiveGoal() {
         SessionGoal saved = goalService.startGoal("s1", "Schreibe README", null);

@@ -6,7 +6,9 @@ import biz.brumm.config.SessionProperties;
 import biz.brumm.config.SkillProperties;
 import biz.brumm.domain.model.AgentCommand;
 import biz.brumm.domain.model.AgentResponse;
+import biz.brumm.domain.model.GoalStatus;
 import biz.brumm.domain.model.Session;
+import biz.brumm.domain.model.SessionGoal;
 import biz.brumm.domain.model.Skill;
 import biz.brumm.domain.model.TokenUsage;
 import biz.brumm.domain.port.out.AiProviderPort;
@@ -27,6 +29,7 @@ import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.eq;
@@ -66,7 +69,7 @@ class ClawAgentServiceTest {
     void handlePassesSystemPromptAndMaxIterationsToProvider() {
         ClawAgentProperties properties = new ClawAgentProperties(8, 10);
         ClawAgentService service = new ClawAgentService(aiProviderPort, properties,
-                new SkillProperties("./skills", List.of()), skillProvider, sessionService(), pluginHooks);
+                new SkillProperties("./skills", List.of()), skillProvider, sessionService(), pluginHooks, goalService);
         AgentResponse expected = AgentResponse.of("Antwort");
         when(skillProvider.findAll()).thenReturn(List.of());
         when(sessionStore.findById("ctx-1")).thenReturn(Optional.empty());
@@ -84,7 +87,7 @@ class ClawAgentServiceTest {
     void handleAddsTokenUsageToTheSessionAndReturnsIt() {
         ClawAgentProperties properties = new ClawAgentProperties(8, 10);
         ClawAgentService service = new ClawAgentService(aiProviderPort, properties,
-                new SkillProperties("./skills", List.of()), skillProvider, sessionService(), pluginHooks);
+                new SkillProperties("./skills", List.of()), skillProvider, sessionService(), pluginHooks, goalService);
         Instant now = Instant.parse("2026-12-13T10:00:00Z");
         when(skillProvider.findAll()).thenReturn(List.of());
         when(sessionStore.findById("ctx-1"))
@@ -104,10 +107,49 @@ class ClawAgentServiceTest {
     }
 
     @Test
+    void handleBlocksTheRunWhenTheGoalTokenBudgetIsExhausted() {
+        ClawAgentService service = new ClawAgentService(aiProviderPort, new ClawAgentProperties(8, 10),
+                new SkillProperties("./skills", List.of()), skillProvider, sessionService(), pluginHooks, goalService);
+        Instant now = Instant.parse("2026-12-13T10:00:00Z");
+        when(sessionStore.findById("ctx-1"))
+                .thenReturn(Optional.of(new Session("ctx-1", "Test", null, now, now, now, 600, 450)));
+        when(goalService.exceededBudgetGoal("ctx-1", 1050L)).thenReturn(Optional.of(
+                new SessionGoal("ctx-1", "Ziel", GoalStatus.BUDGET_LIMITED, null, 1000L, now, null)));
+
+        AgentResponse result = service.handle(new AgentCommand("Aufgabe", "ctx-1"));
+
+        assertThat(result.content()).contains("Token-Budget des Ziels erreicht", "1050", "1000");
+        assertThat(result.iterations()).isZero();
+        assertThat(result.sessionId()).isEqualTo("ctx-1");
+        verify(aiProviderPort, never()).execute(any(AgentCommand.class), any(String.class), anyInt());
+        verify(goalService).markBudgetLimited("ctx-1", 1050L);
+    }
+
+    @Test
+    void handleMarksTheGoalWhenTheTurnExceedsTheBudget() {
+        ClawAgentService service = new ClawAgentService(aiProviderPort, new ClawAgentProperties(8, 10),
+                new SkillProperties("./skills", List.of()), skillProvider, sessionService(), pluginHooks, goalService);
+        Instant now = Instant.parse("2026-12-13T10:00:00Z");
+        when(skillProvider.findAll()).thenReturn(List.of());
+        when(sessionStore.findById("ctx-1"))
+                .thenReturn(Optional.of(new Session("ctx-1", "Test", null, now, now, now, 400, 300)));
+        when(sessionStore.save(any())).thenAnswer(invocation -> invocation.getArgument(0));
+        when(aiProviderPort.execute(any(AgentCommand.class), any(String.class), eq(8)))
+                .thenReturn(new AgentResponse("Antwort", now, List.of(), 1, null, new TokenUsage(200, 150)));
+        when(goalService.markBudgetLimited("ctx-1", 1050L)).thenReturn(Optional.of(
+                new SessionGoal("ctx-1", "Ziel", GoalStatus.BUDGET_LIMITED, "Notiz", 900L, now, null)));
+
+        AgentResponse result = service.handle(new AgentCommand("Aufgabe", "ctx-1"));
+
+        assertThat(result.content()).isEqualTo("Antwort");
+        verify(goalService).markBudgetLimited("ctx-1", 1050L);
+    }
+
+    @Test
     void handleUsesConfiguredMaxIterations() {
         ClawAgentProperties properties = new ClawAgentProperties(3, 10);
         ClawAgentService service = new ClawAgentService(aiProviderPort, properties,
-                new SkillProperties("./skills", List.of()), skillProvider, sessionService(), pluginHooks);
+                new SkillProperties("./skills", List.of()), skillProvider, sessionService(), pluginHooks, goalService);
         when(skillProvider.findAll()).thenReturn(List.of());
         when(aiProviderPort.execute(any(AgentCommand.class), any(String.class), eq(3)))
                 .thenReturn(AgentResponse.of("Antwort"));
@@ -122,7 +164,7 @@ class ClawAgentServiceTest {
         ClawAgentProperties properties = new ClawAgentProperties(8, 10);
         SkillProperties skillProperties = new SkillProperties("./skills", List.of("code-review"));
         ClawAgentService service = new ClawAgentService(aiProviderPort, properties, skillProperties,
-                skillProvider, sessionService(), pluginHooks);
+                skillProvider, sessionService(), pluginHooks, goalService);
         Skill codeReview = new Skill("code-review", "Prueft Pull Requests.", "Pruefe Aenderungen auf Bugs.", "/skills/code-review");
         Skill disabled = new Skill("docs", "Schreibt Doku.", "Erstelle Doku.", "/skills/docs");
         when(skillProvider.findAll()).thenReturn(List.of(disabled, codeReview));
@@ -143,7 +185,7 @@ class ClawAgentServiceTest {
         ClawAgentProperties properties = new ClawAgentProperties(8, 10);
         SkillProperties skillProperties = new SkillProperties("./skills", List.of("lean"));
         ClawAgentService service = new ClawAgentService(aiProviderPort, properties, skillProperties,
-                skillProvider, sessionService(), pluginHooks);
+                skillProvider, sessionService(), pluginHooks, goalService);
         Skill lean = new Skill("lean", "   ", "   ", "/skills/lean");
         when(skillProvider.findAll()).thenReturn(List.of(lean));
         when(aiProviderPort.execute(any(AgentCommand.class), any(String.class), eq(8)))
@@ -161,7 +203,7 @@ class ClawAgentServiceTest {
     void handleWithoutContextIdDoesNotTouchSession() {
         ClawAgentProperties properties = new ClawAgentProperties(8, 10);
         ClawAgentService service = new ClawAgentService(aiProviderPort, properties,
-                new SkillProperties("./skills", List.of()), skillProvider, sessionService(), pluginHooks);
+                new SkillProperties("./skills", List.of()), skillProvider, sessionService(), pluginHooks, goalService);
         when(skillProvider.findAll()).thenReturn(List.of());
         when(aiProviderPort.execute(any(AgentCommand.class), any(String.class), eq(8)))
                 .thenReturn(AgentResponse.of("Antwort"));
@@ -176,7 +218,7 @@ class ClawAgentServiceTest {
     void handleWithExistingSessionDoesNotCreateNewOne() {
         ClawAgentProperties properties = new ClawAgentProperties(8, 10);
         ClawAgentService service = new ClawAgentService(aiProviderPort, properties,
-                new SkillProperties("./skills", List.of()), skillProvider, sessionService(), pluginHooks);
+                new SkillProperties("./skills", List.of()), skillProvider, sessionService(), pluginHooks, goalService);
         Session existing = new Session("s1", "Titel", Instant.now(), Instant.now(), Instant.now());
         when(sessionStore.findById("s1")).thenReturn(Optional.of(existing));
         when(sessionStore.save(any())).thenAnswer(invocation -> invocation.getArgument(0));
@@ -193,7 +235,7 @@ class ClawAgentServiceTest {
     void handleCreatesSessionWhenNotFound() {
         ClawAgentProperties properties = new ClawAgentProperties(8, 10);
         ClawAgentService service = new ClawAgentService(aiProviderPort, properties,
-                new SkillProperties("./skills", List.of()), skillProvider, sessionService(), pluginHooks);
+                new SkillProperties("./skills", List.of()), skillProvider, sessionService(), pluginHooks, goalService);
         when(sessionStore.findById("new-s")).thenReturn(Optional.empty());
         when(sessionStore.save(any())).thenAnswer(invocation -> invocation.getArgument(0));
         when(skillProvider.findAll()).thenReturn(List.of());
@@ -213,7 +255,7 @@ class ClawAgentServiceTest {
                 pluginHooks, goalService);
         ClawAgentProperties properties = new ClawAgentProperties(8, 10);
         ClawAgentService service = new ClawAgentService(aiProviderPort, properties,
-                new SkillProperties("./skills", List.of()), skillProvider, resetService, pluginHooks);
+                new SkillProperties("./skills", List.of()), skillProvider, resetService, pluginHooks, goalService);
         Session stale = new Session("old-id", null,
                 Instant.now().minus(2, ChronoUnit.DAYS), Instant.now(), Instant.now());
         when(sessionStore.findById("old-id")).thenReturn(Optional.of(stale));
@@ -233,7 +275,7 @@ class ClawAgentServiceTest {
     void handleWithoutResetKeepsSessionGoal() {
         ClawAgentProperties properties = new ClawAgentProperties(8, 10);
         ClawAgentService service = new ClawAgentService(aiProviderPort, properties,
-                new SkillProperties("./skills", List.of()), skillProvider, sessionService(), pluginHooks);
+                new SkillProperties("./skills", List.of()), skillProvider, sessionService(), pluginHooks, goalService);
         Session existing = new Session("s1", "Titel", Instant.now(), Instant.now(), Instant.now());
         when(sessionStore.findById("s1")).thenReturn(Optional.of(existing));
         when(sessionStore.save(any())).thenAnswer(invocation -> invocation.getArgument(0));

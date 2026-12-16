@@ -5,6 +5,7 @@ import biz.brumm.config.SkillProperties;
 import biz.brumm.domain.model.AgentCommand;
 import biz.brumm.domain.model.AgentResponse;
 import biz.brumm.domain.model.Session;
+import biz.brumm.domain.model.SessionGoal;
 import biz.brumm.domain.model.Skill;
 import biz.brumm.domain.port.in.ExecuteTaskUseCase;
 import biz.brumm.domain.port.out.AiProviderPort;
@@ -17,6 +18,7 @@ import org.springframework.stereotype.Service;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 
 @Service
@@ -37,22 +39,26 @@ public class ClawAgentService implements ExecuteTaskUseCase {
     private final SkillProvider skillProvider;
     private final SessionService sessionService;
     private final PluginHookDispatcher pluginHooks;
+    private final GoalService goalService;
 
     public ClawAgentService(AiProviderPort aiProviderPort, ClawAgentProperties properties,
                             SkillProperties skillProperties, SkillProvider skillProvider,
-                            SessionService sessionService, PluginHookDispatcher pluginHooks) {
+                            SessionService sessionService, PluginHookDispatcher pluginHooks,
+                            GoalService goalService) {
         this.aiProviderPort = aiProviderPort;
         this.properties = properties;
         this.skillProperties = skillProperties;
         this.skillProvider = skillProvider;
         this.sessionService = sessionService;
         this.pluginHooks = pluginHooks;
+        this.goalService = goalService;
     }
 
     @Override
     public AgentResponse handle(AgentCommand command) {
         String effectiveContextId = command.contextId();
         String sessionId = null;
+        long sessionTokens = 0;
 
         if (effectiveContextId != null && !effectiveContextId.isBlank()) {
             Session session = sessionService.findSession(effectiveContextId).orElse(null);
@@ -66,6 +72,21 @@ public class ClawAgentService implements ExecuteTaskUseCase {
                 session = sessionService.createSession(effectiveContextId);
             }
             sessionId = session.sessionId();
+            sessionTokens = session.totalTokens();
+        }
+
+        // Token-Budget des Session-Ziels: ist es erreicht, läuft kein Modellaufruf mehr.
+        Optional<SessionGoal> exceededGoal = sessionId == null
+                ? Optional.empty()
+                : goalService.exceededBudgetGoal(sessionId, sessionTokens);
+        if (exceededGoal.isPresent()) {
+            goalService.markBudgetLimited(sessionId, sessionTokens);
+            long budget = exceededGoal.get().tokenBudget();
+            log.warn("Agent-Lauf für Session '{}' blockiert: Token-Budget des Ziels erreicht ({} von {} Tokens).",
+                    sessionId, sessionTokens, budget);
+            return new AgentResponse("Token-Budget des Ziels erreicht (" + sessionTokens + " von " + budget
+                    + " Tokens verbraucht). Lauf ohne Modellaufruf abgebrochen.",
+                    Instant.now(), List.of(), 0, sessionId);
         }
 
         String resolvedContextId = effectiveContextId;
@@ -93,6 +114,12 @@ public class ClawAgentService implements ExecuteTaskUseCase {
             sessionService.touchSession(sessionId, command.prompt());
             // Der Verbrauch eines Turns geht sonst mit der Antwort verloren: pro Session aufsummieren.
             sessionService.recordUsage(sessionId, rawResponse.usage());
+            long usedTokens = sessionTokens + rawResponse.usage().totalTokens();
+            String usedSessionId = sessionId;
+            goalService.markBudgetLimited(usedSessionId, usedTokens).ifPresent(goal ->
+                    log.warn("Token-Budget des Ziels für Session '{}' erreicht: {} von {} Tokens. "
+                            + "Ziel auf budget_limited gesetzt; weitere Läufe werden blockiert.",
+                            usedSessionId, usedTokens, goal.tokenBudget()));
             finalResponse = new AgentResponse(rawResponse.content(), rawResponse.timestamp(),
                     rawResponse.toolInvocations(), rawResponse.iterations(), sessionId, rawResponse.usage());
         } else {
