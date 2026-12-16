@@ -3,12 +3,14 @@ package biz.brumm.domain.service;
 import biz.brumm.config.GuardrailProperties;
 import biz.brumm.config.SessionProperties;
 import biz.brumm.domain.model.Session;
+import biz.brumm.domain.model.TokenUsage;
 import biz.brumm.domain.port.out.ConversationStore;
 import biz.brumm.domain.port.out.PluginHookDispatcher;
 import biz.brumm.domain.port.out.SessionStore;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
@@ -43,6 +45,66 @@ class SessionServiceTest {
     void setUp() {
         service = new SessionService(sessionStore, conversationStore,
                 new SessionProperties("none", 4, 60), guardDisabled(), pluginHooks, goalService);
+    }
+
+    @Test
+    void recordUsageAddsTheTurnToTheSessionTotals() {
+        Instant now = Instant.parse("2026-12-13T10:00:00Z");
+        Session session = new Session("s1", "Test", null, now, now, now, 100, 40);
+        when(sessionStore.findById("s1")).thenReturn(Optional.of(session));
+        when(sessionStore.save(any())).thenAnswer(invocation -> invocation.getArgument(0));
+
+        service.recordUsage("s1", new TokenUsage(25, 10));
+
+        ArgumentCaptor<Session> saved = ArgumentCaptor.forClass(Session.class);
+        verify(sessionStore).save(saved.capture());
+        assertThat(saved.getValue().promptTokens()).isEqualTo(125);
+        assertThat(saved.getValue().completionTokens()).isEqualTo(50);
+    }
+
+    @Test
+    void recordUsageIgnoresAnUnknownSession() {
+        when(sessionStore.findById("weg")).thenReturn(Optional.empty());
+
+        service.recordUsage("weg", new TokenUsage(25, 10));
+
+        verify(sessionStore, never()).save(any());
+    }
+
+    @Test
+    void recordUsageIgnoresAnEmptyMeasurement() {
+        service.recordUsage("s1", TokenUsage.NONE);
+        service.recordUsage("s1", null);
+
+        verify(sessionStore, never()).findById(any());
+        verify(sessionStore, never()).save(any());
+    }
+
+    @Test
+    void touchSessionKeepsTheTokenTotals() {
+        Instant now = Instant.parse("2026-12-13T10:00:00Z");
+        Session session = new Session("s1", "Test", null, now, now, now, 300, 120);
+        when(sessionStore.findById("s1")).thenReturn(Optional.of(session));
+        when(sessionStore.save(any())).thenAnswer(invocation -> invocation.getArgument(0));
+
+        Session touched = service.touchSession("s1", "Neue Frage");
+
+        assertThat(touched.promptTokens()).isEqualTo(300);
+        assertThat(touched.completionTokens()).isEqualTo(120);
+    }
+
+    @Test
+    void updateSessionGroupKeepsTheTokenTotals() {
+        Instant now = Instant.parse("2026-12-13T10:00:00Z");
+        Session session = new Session("s1", "Test", null, now, now, now, 7, 3);
+        when(sessionStore.findById("s1")).thenReturn(Optional.of(session));
+        when(sessionStore.save(any())).thenAnswer(invocation -> invocation.getArgument(0));
+
+        Session updated = service.updateSessionGroup("s1", "work");
+
+        assertThat(updated.group()).isEqualTo("work");
+        assertThat(updated.promptTokens()).isEqualTo(7);
+        assertThat(updated.completionTokens()).isEqualTo(3);
     }
 
     private static CredentialLeakGuard guardDisabled() {

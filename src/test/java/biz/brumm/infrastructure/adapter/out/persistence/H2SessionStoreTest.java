@@ -38,6 +38,23 @@ class H2SessionStoreTest {
     }
 
     @Test
+    void persistsAndUpdatesTheTokenTotals() {
+        Instant now = Instant.now();
+        store.save(new Session("usage-id", "Usage", null, now, now, now, 1200, 340));
+
+        Session found = store.findById("usage-id").orElseThrow();
+        assertThat(found.promptTokens()).isEqualTo(1200);
+        assertThat(found.completionTokens()).isEqualTo(340);
+
+        // Ein weiterer Turn ersetzt die Summe, statt sie zu verdoppeln.
+        store.save(new Session("usage-id", "Usage", null, now, now, now, 1300, 400));
+
+        Session updated = store.findById("usage-id").orElseThrow();
+        assertThat(updated.promptTokens()).isEqualTo(1300);
+        assertThat(updated.completionTokens()).isEqualTo(400);
+    }
+
+    @Test
     void findByIdReturnsEmptyForMissing() {
         assertThat(store.findById("nonexistent")).isEmpty();
     }

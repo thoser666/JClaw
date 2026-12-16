@@ -22,11 +22,11 @@ import static org.assertj.core.api.Assertions.assertThat;
 /**
  * Prüft den Migrationspfad der H2-Datenbank: eine vorhandene {@code jclaw.mv.db} aus der Zeit
  * vor Flyway wird auf Version 1 baselined (Daten bleiben, kein erneutes Anlegen), eine leere
- * Datenbank bekommt das Schema aus V1, und spätere Migrationen (V2+) laufen auf beiden.
+ * Datenbank bekommt das komplette Schema, und spätere Migrationen (V3+) laufen auf beiden.
  */
 class SchemaMigrationTest {
 
-    private static final String V1_LOCATION = "classpath:db/migration";
+    private static final String MIGRATION_LOCATION = "classpath:db/migration";
 
     @Test
     void existingDatabaseIsBaselinedAndKeepsItsData(@TempDir Path dir) throws Exception {
@@ -36,26 +36,29 @@ class SchemaMigrationTest {
 
         MigrateResult result = flyway(url).migrate();
 
-        // V1 wird nicht erneut ausgeführt: die Datenbank wird nur als Baseline markiert.
-        assertThat(result.migrationsExecuted).isZero();
+        // V1 wird nicht erneut ausgeführt (nur Baseline), danach läuft V2.
+        assertThat(result.migrationsExecuted).isEqualTo(1);
         MigrationInfo current = flyway(url).info().current();
         assertThat(current).isNotNull();
-        assertThat(current.getVersion().getVersion()).isEqualTo("1");
-        assertThat(current.getState()).isEqualTo(MigrationState.BASELINE);
+        assertThat(current.getVersion().getVersion()).isEqualTo("2");
+        assertThat(current.getState()).isEqualTo(MigrationState.SUCCESS);
 
         assertThat(rowCount(url, "session")).isEqualTo(1);
         assertThat(displayNameOf(url, "s-alt")).isEqualTo("Alte Sitzung");
+        // V2 ergänzt die Token-Zähler; bestehende Zeilen starten bei 0.
+        assertThat(sessionTokenValue(url, "s-alt", "prompt_tokens")).isZero();
+        assertThat(sessionTokenValue(url, "s-alt", "completion_tokens")).isZero();
     }
 
     @Test
-    void freshDatabaseGetsTheFullSchemaFromV1(@TempDir Path dir) throws Exception {
+    void freshDatabaseGetsTheFullSchema(@TempDir Path dir) throws Exception {
         String url = url(dir);
 
         MigrateResult result = flyway(url).migrate();
 
-        assertThat(result.migrationsExecuted).isEqualTo(1);
+        assertThat(result.migrationsExecuted).isEqualTo(2);
         MigrationInfo current = flyway(url).info().current();
-        assertThat(current.getVersion().getVersion()).isEqualTo("1");
+        assertThat(current.getVersion().getVersion()).isEqualTo("2");
         assertThat(current.getState()).isEqualTo(MigrationState.SUCCESS);
 
         assertThat(tableExists(url, "chat_message")).isTrue();
@@ -64,6 +67,8 @@ class SchemaMigrationTest {
         assertThat(tableExists(url, "background_task")).isTrue();
         assertThat(tableExists(url, "skill_proposal")).isTrue();
         assertThat(columnExists(url, "session", "session_group")).isTrue();
+        assertThat(columnExists(url, "session", "prompt_tokens")).isTrue();
+        assertThat(columnExists(url, "session", "completion_tokens")).isTrue();
     }
 
     @Test
@@ -72,17 +77,17 @@ class SchemaMigrationTest {
         createLegacySchema(url);
         insertLegacySession(url, "s-alt", "Alte Sitzung");
 
-        // Steht für eine künftige Schemaänderung, die als V2 ausgeliefert wird.
-        Path v2Dir = Files.createDirectories(dir.resolve("migration-v2"));
-        Files.writeString(v2Dir.resolve("V2__add_token_columns.sql"),
-                "ALTER TABLE session ADD COLUMN prompt_tokens BIGINT;\n");
+        // Steht für eine künftige Schemaänderung, die als V3 ausgeliefert wird.
+        Path v3Dir = Files.createDirectories(dir.resolve("migration-v3"));
+        Files.writeString(v3Dir.resolve("V3__add_cron_owner.sql"),
+                "ALTER TABLE cron_job ADD COLUMN IF NOT EXISTS owner VARCHAR(255);\n");
 
-        MigrateResult result = flyway(url, filesystemLocation(v2Dir)).migrate();
+        MigrateResult result = flyway(url, filesystemLocation(v3Dir)).migrate();
 
-        assertThat(result.migrationsExecuted).isEqualTo(1);
-        assertThat(flyway(url, filesystemLocation(v2Dir)).info().current().getVersion().getVersion())
-                .isEqualTo("2");
-        assertThat(columnExists(url, "session", "prompt_tokens")).isTrue();
+        assertThat(result.migrationsExecuted).isEqualTo(2);
+        assertThat(flyway(url, filesystemLocation(v3Dir)).info().current().getVersion().getVersion())
+                .isEqualTo("3");
+        assertThat(columnExists(url, "cron_job", "owner")).isTrue();
         // Die alten Daten überleben die Migration unverändert.
         assertThat(displayNameOf(url, "s-alt")).isEqualTo("Alte Sitzung");
     }
@@ -100,7 +105,7 @@ class SchemaMigrationTest {
 
     private static Flyway flyway(String url, String... extraLocations) {
         String[] locations = new String[1 + extraLocations.length];
-        locations[0] = V1_LOCATION;
+        locations[0] = MIGRATION_LOCATION;
         System.arraycopy(extraLocations, 0, locations, 1, extraLocations.length);
         return Flyway.configure()
                 .dataSource(url, "sa", "")
@@ -132,6 +137,15 @@ class SchemaMigrationTest {
             statement.executeUpdate("INSERT INTO session (session_id, display_name, session_started_at, "
                     + "last_interaction_at, updated_at) VALUES ('" + sessionId + "', '" + displayName
                     + "', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)");
+        }
+    }
+
+    private static long sessionTokenValue(String url, String sessionId, String column) throws SQLException {
+        try (Connection connection = DriverManager.getConnection(url, "sa", "");
+             Statement statement = connection.createStatement();
+             ResultSet rs = statement.executeQuery(
+                     "SELECT " + column + " FROM session WHERE session_id = '" + sessionId + "'")) {
+            return rs.next() ? rs.getLong(1) : -1;
         }
     }
 

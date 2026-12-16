@@ -2,6 +2,7 @@ package biz.brumm.domain.service;
 
 import biz.brumm.config.SessionProperties;
 import biz.brumm.domain.model.Session;
+import biz.brumm.domain.model.TokenUsage;
 import biz.brumm.domain.port.out.ConversationStore;
 import biz.brumm.domain.port.out.PluginHookDispatcher;
 import biz.brumm.domain.port.out.SessionStore;
@@ -72,7 +73,7 @@ public class SessionService {
         }
         Instant now = Instant.now();
         Session updated = new Session(session.sessionId(), displayName, session.group(),
-                session.sessionStartedAt(), now, now);
+                session.sessionStartedAt(), now, now, session.promptTokens(), session.completionTokens());
         return sessionStore.save(updated);
     }
 
@@ -84,7 +85,8 @@ public class SessionService {
         Session session = existing.get();
         Instant now = Instant.now();
         Session updated = new Session(session.sessionId(), session.displayName(), group,
-                session.sessionStartedAt(), session.lastInteractionAt(), now);
+                session.sessionStartedAt(), session.lastInteractionAt(), now,
+                session.promptTokens(), session.completionTokens());
         return sessionStore.save(updated);
     }
 
@@ -100,6 +102,27 @@ public class SessionService {
             return isIdleResetNeeded(session.lastInteractionAt());
         }
         return false;
+    }
+
+    /**
+     * Addiert den Verbrauch eines Turns auf die Session. Unbekannte Sessions und leere
+     * Verbraeuche werden still uebergangen — die Messung ist eine Zusatzinfo, kein Grund fuer
+     * einen Fehler nach einem erfolgreichen Lauf.
+     */
+    public void recordUsage(String sessionId, TokenUsage usage) {
+        if (usage == null || usage.isEmpty()) {
+            return;
+        }
+        Session session = sessionStore.findById(sessionId).orElse(null);
+        if (session == null) {
+            log.warn("Token-Verbrauch fuer unbekannte Session '{}' verworfen.", sessionId);
+            return;
+        }
+        Session updated = new Session(session.sessionId(), session.displayName(), session.group(),
+                session.sessionStartedAt(), session.lastInteractionAt(), Instant.now(),
+                session.promptTokens() + usage.promptTokens(),
+                session.completionTokens() + usage.completionTokens());
+        sessionStore.save(updated);
     }
 
     public List<Session> listSessions() {
@@ -135,7 +158,8 @@ public class SessionService {
             return session;
         }
         return new Session(session.sessionId(), redacted, session.group(),
-                session.sessionStartedAt(), session.lastInteractionAt(), session.updatedAt());
+                session.sessionStartedAt(), session.lastInteractionAt(), session.updatedAt(),
+                session.promptTokens(), session.completionTokens());
     }
 
     private boolean isDailyResetNeeded(Instant sessionStartedAt) {

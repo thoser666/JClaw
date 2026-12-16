@@ -91,8 +91,10 @@ public class ClawAgentService implements ExecuteTaskUseCase {
         AgentResponse finalResponse;
         if (sessionId != null) {
             sessionService.touchSession(sessionId, command.prompt());
+            // Der Verbrauch eines Turns geht sonst mit der Antwort verloren: pro Session aufsummieren.
+            sessionService.recordUsage(sessionId, rawResponse.usage());
             finalResponse = new AgentResponse(rawResponse.content(), rawResponse.timestamp(),
-                    rawResponse.toolInvocations(), rawResponse.iterations(), sessionId);
+                    rawResponse.toolInvocations(), rawResponse.iterations(), sessionId, rawResponse.usage());
         } else {
             finalResponse = rawResponse;
         }
