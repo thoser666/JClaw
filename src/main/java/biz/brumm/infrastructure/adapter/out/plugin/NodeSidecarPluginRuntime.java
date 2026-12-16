@@ -14,6 +14,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.ai.tool.ToolCallback;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
+import org.springframework.context.annotation.Primary;
 import org.springframework.context.event.ContextClosedEvent;
 import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Component;
@@ -58,6 +59,9 @@ import java.util.concurrent.ConcurrentHashMap;
  * Sidecar-Start verzichtet (ausgenommen {@code before_install}, das vor dem ersten Load läuft).
  */
 @Component
+// Die No-op-Bean aus PluginHookConfiguration schließt sich per @ConditionalOnProperty aus. @Primary
+// macht die Wahl für statische Analyse (Sonar S6813) eindeutig und bevorzugt dabei die echte Runtime.
+@Primary
 @ConditionalOnProperty(prefix = "jclaw.agent.plugins.runtime", name = "enabled", havingValue = "true")
 public class NodeSidecarPluginRuntime implements Closeable, PluginHookDispatcher {
 

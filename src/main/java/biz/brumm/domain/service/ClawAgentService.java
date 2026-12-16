@@ -41,9 +41,6 @@ public class ClawAgentService implements ExecuteTaskUseCase {
     private final PluginHookDispatcher pluginHooks;
     private final GoalService goalService;
 
-    // Sonar sieht nur zwei PluginHookDispatcher-Beans; sie schliessen sich per
-    // @ConditionalOnProperty gegenseitig aus (siehe PluginHookConfiguration).
-    @SuppressWarnings("java:S6813")
     public ClawAgentService(AiProviderPort aiProviderPort, ClawAgentProperties properties,
                             SkillProperties skillProperties, SkillProvider skillProvider,
                             SessionService sessionService, PluginHookDispatcher pluginHooks,
