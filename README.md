@@ -878,6 +878,7 @@ Lifecycle-Hooks via `HOOK.md`-Scripts:
 * **Script-Ausführung:** `ProcessBuilder` mit `JCLAW_HOOK_*`-Umgebungsvariablen; Exit-Code 0 = proceed, alles andere = block
 * **Priorität:** Hooks werden absteigend nach `priority` ausgeführt (höher = früher)
 * **Timeout:** `jclaw.hooks.script-timeout` (Standard: 30s)
+* **Tool-Hooks in beiden Providern:** `before_tool_call` und `after_tool_call` gelten für Ollama und OpenAI-kompatible Endpunkte. Blockiert ein Hook, läuft kein Werkzeug des Batches; der Lauf endet mit der Antwort „Tool-Aufruf blockiert durch Hook."
 
 ### Wiederholversuche fuer Modell-Aufrufe
 
