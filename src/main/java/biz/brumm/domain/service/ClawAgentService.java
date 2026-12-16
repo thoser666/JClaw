@@ -41,6 +41,9 @@ public class ClawAgentService implements ExecuteTaskUseCase {
     private final PluginHookDispatcher pluginHooks;
     private final GoalService goalService;
 
+    // Sonar sieht nur zwei PluginHookDispatcher-Beans; sie schliessen sich per
+    // @ConditionalOnProperty gegenseitig aus (siehe PluginHookConfiguration).
+    @SuppressWarnings("java:S6813")
     public ClawAgentService(AiProviderPort aiProviderPort, ClawAgentProperties properties,
                             SkillProperties skillProperties, SkillProvider skillProvider,
                             SessionService sessionService, PluginHookDispatcher pluginHooks,
@@ -75,17 +78,9 @@ public class ClawAgentService implements ExecuteTaskUseCase {
             sessionTokens = session.totalTokens();
         }
 
-        // Token-Budget des Session-Ziels: ist es erreicht, läuft kein Modellaufruf mehr.
-        if (sessionId != null) {
-            Optional<SessionGoal> limitingGoal = goalService.enforceTokenBudget(sessionId, sessionTokens);
-            if (limitingGoal.isPresent()) {
-                long budget = limitingGoal.get().tokenBudget();
-                log.warn("Agent-Lauf für Session '{}' blockiert: Token-Budget des Ziels erreicht ({} von {} Tokens).",
-                        sessionId, sessionTokens, budget);
-                return new AgentResponse("Token-Budget des Ziels erreicht (" + sessionTokens + " von " + budget
-                        + " Tokens verbraucht). Lauf ohne Modellaufruf abgebrochen.",
-                        Instant.now(), List.of(), 0, sessionId);
-            }
+        Optional<AgentResponse> budgetBlock = budgetBlockResponse(sessionId, sessionTokens);
+        if (budgetBlock.isPresent()) {
+            return budgetBlock.get();
         }
 
         String resolvedContextId = effectiveContextId;
@@ -108,29 +103,51 @@ public class ClawAgentService implements ExecuteTaskUseCase {
         pluginHooks.dispatch("before_agent_finalize",
                 Map.of("agent", "jclaw", "sessionId", sessionId == null ? "" : sessionId));
 
-        AgentResponse finalResponse;
-        if (sessionId != null) {
-            sessionService.touchSession(sessionId, command.prompt());
-            // Der Verbrauch eines Turns geht sonst mit der Antwort verloren: pro Session aufsummieren.
-            sessionService.recordUsage(sessionId, rawResponse.usage());
-            long usedTokens = sessionTokens + rawResponse.usage().totalTokens();
-            Optional<SessionGoal> limitedGoal = goalService.enforceTokenBudget(sessionId, usedTokens);
-            if (limitedGoal.isPresent()) {
-                log.warn("Token-Budget des Ziels für Session '{}' erreicht: {} von {} Tokens. "
-                                + "Ziel auf budget_limited gesetzt; weitere Läufe werden blockiert.",
-                        sessionId, usedTokens, limitedGoal.get().tokenBudget());
-            }
-            finalResponse = new AgentResponse(rawResponse.content(), rawResponse.timestamp(),
-                    rawResponse.toolInvocations(), rawResponse.iterations(), sessionId, rawResponse.usage());
-        } else {
-            finalResponse = rawResponse;
-        }
+        AgentResponse finalResponse = sessionId == null
+                ? rawResponse
+                : recordSessionTurn(sessionId, sessionTokens, command.prompt(), rawResponse);
 
         // agent_end (OpenClaw): beobachtet nach Abschluss des Agent-Laufs.
         pluginHooks.dispatch("agent_end",
                 Map.of("agent", "jclaw", "sessionId", sessionId == null ? "" : sessionId,
                         "iterations", finalResponse.iterations(), "timestamp", Instant.now().toString()));
         return finalResponse;
+    }
+
+    /**
+     * Prüft das Token-Budget des Session-Ziels vor dem Lauf. Ist es erreicht, wird ein noch
+     * aktives Ziel auf {@code budget_limited} gesetzt und die Block-Antwort geliefert.
+     */
+    private Optional<AgentResponse> budgetBlockResponse(String sessionId, long sessionTokens) {
+        if (sessionId == null) {
+            return Optional.empty();
+        }
+        Optional<SessionGoal> limitingGoal = goalService.enforceTokenBudget(sessionId, sessionTokens);
+        if (limitingGoal.isEmpty()) {
+            return Optional.empty();
+        }
+        long budget = limitingGoal.get().tokenBudget();
+        log.warn("Agent-Lauf für Session '{}' blockiert: Token-Budget des Ziels erreicht ({} von {} Tokens).",
+                sessionId, sessionTokens, budget);
+        return Optional.of(new AgentResponse("Token-Budget des Ziels erreicht (" + sessionTokens + " von " + budget
+                + " Tokens verbraucht). Lauf ohne Modellaufruf abgebrochen.",
+                Instant.now(), List.of(), 0, sessionId));
+    }
+
+    /** Baut die Antwort mit Session-Bezug, summiert den Verbrauch und setzt das Budget durch. */
+    private AgentResponse recordSessionTurn(String sessionId, long tokensBefore, String prompt, AgentResponse response) {
+        sessionService.touchSession(sessionId, prompt);
+        // Der Verbrauch eines Turns geht sonst mit der Antwort verloren: pro Session aufsummieren.
+        sessionService.recordUsage(sessionId, response.usage());
+        long usedTokens = tokensBefore + response.usage().totalTokens();
+        Optional<SessionGoal> limitedGoal = goalService.enforceTokenBudget(sessionId, usedTokens);
+        if (limitedGoal.isPresent()) {
+            log.warn("Token-Budget des Ziels für Session '{}' erreicht: {} von {} Tokens. "
+                            + "Ziel auf budget_limited gesetzt; weitere Läufe werden blockiert.",
+                    sessionId, usedTokens, limitedGoal.get().tokenBudget());
+        }
+        return new AgentResponse(response.content(), response.timestamp(), response.toolInvocations(),
+                response.iterations(), sessionId, response.usage());
     }
 
     private String buildSystemPrompt() {
