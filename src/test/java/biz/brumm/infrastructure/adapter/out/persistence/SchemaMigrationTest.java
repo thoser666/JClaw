@@ -22,11 +22,11 @@ import static org.assertj.core.api.Assertions.assertThat;
 /**
  * Prüft den Migrationspfad der H2-Datenbank: eine vorhandene {@code jclaw.mv.db} aus der Zeit
  * vor Flyway wird auf Version 1 baselined (Daten bleiben, kein erneutes Anlegen), eine leere
- * Datenbank bekommt das Schema aus V1, und spätere Migrationen (V2+) laufen auf beiden.
+ * Datenbank bekommt das komplette Schema, und spätere Migrationen (V3+) laufen auf beiden.
  */
 class SchemaMigrationTest {
 
-    private static final String V1_LOCATION = "classpath:db/migration";
+    private static final String MIGRATION_LOCATION = "classpath:db/migration";
 
     @Test
     void existingDatabaseIsBaselinedAndKeepsItsData(@TempDir Path dir) throws Exception {
@@ -51,7 +51,7 @@ class SchemaMigrationTest {
     }
 
     @Test
-    void freshDatabaseGetsTheFullSchemaFromV1(@TempDir Path dir) throws Exception {
+    void freshDatabaseGetsTheFullSchema(@TempDir Path dir) throws Exception {
         String url = url(dir);
 
         MigrateResult result = flyway(url).migrate();
@@ -105,7 +105,7 @@ class SchemaMigrationTest {
 
     private static Flyway flyway(String url, String... extraLocations) {
         String[] locations = new String[1 + extraLocations.length];
-        locations[0] = V1_LOCATION;
+        locations[0] = MIGRATION_LOCATION;
         System.arraycopy(extraLocations, 0, locations, 1, extraLocations.length);
         return Flyway.configure()
                 .dataSource(url, "sa", "")

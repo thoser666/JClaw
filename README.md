@@ -24,7 +24,7 @@ Aufgebaut ist die Anwendung strikt **hexagonal** (Ports and Adapters): Die Kern-
 | **Kanäle** | 13 Adapter: Telegram, Slack, Discord, WhatsApp, E-Mail, IRC, Mattermost, Google Chat, Feishu, Synology Chat, X, ClickClack, Buzz (Nostr) |
 | **Steuerung** | Control-UI ohne Build-Schritt, 122 REST-Endpoints, Browser-Relais, Computer Use, Talk |
 | **Sicherheit** | Deny-by-Default für alle mächtigen Features, API-Token-Auth, Start-Gate plus Audit-Log für Fernsteuerung |
-| **Qualität** | 1219 Tests, Konformitätstest auf die API-Oberfläche, CI bei jedem Push und Pull Request |
+| **Qualität** | über 1200 Tests, Konformitätstest auf die API-Oberfläche, CI bei jedem Push und Pull Request |
 
 ## Schnellstart
 
@@ -410,11 +410,11 @@ jclaw.agent.webtool.max-search-results=5
 
 Das Konversations-Memory wird über Spring JDBC in einer eingebetteten **H2-Datenbank** gespeichert:
 
-* Das Tabellenschema liegt als Flyway-Migration in `src/main/resources/db/migration` (`V1__baseline.sql` mit den Tabellen `chat_message`, `session`, `channel`, `channel_binding`, `channel_message` und weiteren; `V2__session_token_usage.sql` ergaenzt die Token-Zaehler der Session).
+* Das Tabellenschema liegt als Flyway-Migration in `src/main/resources/db/migration` (`V1__baseline.sql` mit den Tabellen `chat_message`, `session`, `channel`, `channel_binding`, `channel_message` und weiteren; `V2__session_token_usage.sql` ergänzt die Token-Zähler der Session).
 * Die Datenbankdatei wird beim ersten Start automatisch unter `./data/jclaw.mv.db` angelegt (Ordner `data/` ist in `.gitignore` ausgenommen).
 * `JdbcChatMemoryRepository` serialisiert alle Spring-AI-Message-Typen (System, User, Assistant inkl. Tool-Calls, Tool-Response) als JSON in die Spalte `message_json`.
 * Ein Neustart der Anwendung stellt den Gesprächsverlauf einer `contextId` automatisch wieder her.
-* **Token-Verbrauch pro Session:** `prompt_tokens` und `completion_tokens` in der Tabelle `session` summieren alle Turns. `GET /api/v1/sessions` liefert beide Zaehler; der Gesamtverbrauch ist die Summe. Sie ueberleben einen Neustart, weil der Zaehler in der Datenbank liegt und nicht im Speicher.
+* **Token-Verbrauch pro Session:** `prompt_tokens` und `completion_tokens` in der Tabelle `session` summieren alle Turns und überleben einen Neustart. `GET /api/v1/sessions` und `GET /api/v1/sessions/{sessionId}` liefern beide Zähler als `promptTokens` und `completionTokens`; der Gesamtverbrauch ist die Summe.
 
 Hinweis: Die H2-Datei-Datenbank dient als lokale Standard-Persistenz. Für andere Datenbanken muss lediglich die `spring.datasource.url` (und ggf. der Treiber) angepasst werden; das Schema wird über Flyway verwaltet.
 
@@ -566,7 +566,9 @@ Antwort (HTTP 200):
     "displayName": "Hallo Welt",
     "sessionStartedAt": "2026-08-16T10:00:00Z",
     "lastInteractionAt": "2026-08-16T10:30:00Z",
-    "updatedAt": "2026-08-16T10:30:00Z"
+    "updatedAt": "2026-08-16T10:30:00Z",
+    "promptTokens": 1500,
+    "completionTokens": 420
   }
 ]
 ```

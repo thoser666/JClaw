@@ -5,7 +5,7 @@ import java.time.Instant;
 /**
  * Eine Session mit ihrem aufsummierten Token-Verbrauch.
  * <p>
- * {@code promptTokens} und {@code completionTokens} sind Summen ueber alle Turns. Sie starten
+ * {@code promptTokens} und {@code completionTokens} sind Summen über alle Turns. Sie starten
  * bei 0 und wachsen mit jedem abgeschlossenen Lauf; die Summe beider ist der Gesamtverbrauch.
  */
 public record Session(String sessionId, String displayName, String group,
@@ -20,20 +20,5 @@ public record Session(String sessionId, String displayName, String group,
     public Session(String sessionId, String displayName, Instant sessionStartedAt,
                    Instant lastInteractionAt, Instant updatedAt) {
         this(sessionId, displayName, null, sessionStartedAt, lastInteractionAt, updatedAt, 0, 0);
-    }
-
-    public Session(String sessionId, String displayName, Instant sessionStartedAt,
-                   Instant lastInteractionAt, Instant updatedAt, long promptTokens, long completionTokens) {
-        this(sessionId, displayName, null, sessionStartedAt, lastInteractionAt, updatedAt,
-                promptTokens, completionTokens);
-    }
-
-    /** Verbrauch als {@link TokenUsage}; die Zaehler sind auf {@code int} begrenzt. */
-    public TokenUsage usage() {
-        return new TokenUsage(clamp(promptTokens), clamp(completionTokens));
-    }
-
-    private static int clamp(long value) {
-        return Math.clamp(value, 0, Integer.MAX_VALUE);
     }
 }

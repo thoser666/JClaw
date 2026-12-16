@@ -88,7 +88,7 @@ class ClawAgentServiceTest {
         Instant now = Instant.parse("2026-12-13T10:00:00Z");
         when(skillProvider.findAll()).thenReturn(List.of());
         when(sessionStore.findById("ctx-1"))
-                .thenReturn(Optional.of(new Session("ctx-1", "Test", now, now, now, 100, 50)));
+                .thenReturn(Optional.of(new Session("ctx-1", "Test", null, now, now, now, 100, 50)));
         when(sessionStore.save(any())).thenAnswer(invocation -> invocation.getArgument(0));
         when(aiProviderPort.execute(any(AgentCommand.class), any(String.class), eq(8)))
                 .thenReturn(new AgentResponse("Antwort", now, List.of(), 2, null, new TokenUsage(30, 12)));
@@ -98,8 +98,9 @@ class ClawAgentServiceTest {
         assertThat(result.usage()).isEqualTo(new TokenUsage(30, 12));
         ArgumentCaptor<Session> saved = ArgumentCaptor.forClass(Session.class);
         verify(sessionStore, atLeastOnce()).save(saved.capture());
-        assertThat(saved.getValue().promptTokens()).isEqualTo(130);
-        assertThat(saved.getValue().completionTokens()).isEqualTo(62);
+        Session last = saved.getAllValues().getLast();
+        assertThat(last.promptTokens()).isEqualTo(130);
+        assertThat(last.completionTokens()).isEqualTo(62);
     }
 
     @Test

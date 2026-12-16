@@ -50,7 +50,7 @@ class SessionServiceTest {
     @Test
     void recordUsageAddsTheTurnToTheSessionTotals() {
         Instant now = Instant.parse("2026-12-13T10:00:00Z");
-        Session session = new Session("s1", "Test", now, now, now, 100, 40);
+        Session session = new Session("s1", "Test", null, now, now, now, 100, 40);
         when(sessionStore.findById("s1")).thenReturn(Optional.of(session));
         when(sessionStore.save(any())).thenAnswer(invocation -> invocation.getArgument(0));
 
@@ -60,7 +60,6 @@ class SessionServiceTest {
         verify(sessionStore).save(saved.capture());
         assertThat(saved.getValue().promptTokens()).isEqualTo(125);
         assertThat(saved.getValue().completionTokens()).isEqualTo(50);
-        assertThat(saved.getValue().usage()).isEqualTo(new TokenUsage(125, 50));
     }
 
     @Test
@@ -75,7 +74,7 @@ class SessionServiceTest {
     @Test
     void recordUsageIgnoresAnEmptyMeasurement() {
         service.recordUsage("s1", TokenUsage.NONE);
-        service.recordUsage(null, new TokenUsage(1, 1));
+        service.recordUsage("s1", null);
 
         verify(sessionStore, never()).findById(any());
         verify(sessionStore, never()).save(any());
@@ -84,7 +83,7 @@ class SessionServiceTest {
     @Test
     void touchSessionKeepsTheTokenTotals() {
         Instant now = Instant.parse("2026-12-13T10:00:00Z");
-        Session session = new Session("s1", "Test", now, now, now, 300, 120);
+        Session session = new Session("s1", "Test", null, now, now, now, 300, 120);
         when(sessionStore.findById("s1")).thenReturn(Optional.of(session));
         when(sessionStore.save(any())).thenAnswer(invocation -> invocation.getArgument(0));
 
@@ -97,7 +96,7 @@ class SessionServiceTest {
     @Test
     void updateSessionGroupKeepsTheTokenTotals() {
         Instant now = Instant.parse("2026-12-13T10:00:00Z");
-        Session session = new Session("s1", "Test", now, now, now, 7, 3);
+        Session session = new Session("s1", "Test", null, now, now, now, 7, 3);
         when(sessionStore.findById("s1")).thenReturn(Optional.of(session));
         when(sessionStore.save(any())).thenAnswer(invocation -> invocation.getArgument(0));
 

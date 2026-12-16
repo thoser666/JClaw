@@ -110,7 +110,7 @@ public class SessionService {
      * einen Fehler nach einem erfolgreichen Lauf.
      */
     public void recordUsage(String sessionId, TokenUsage usage) {
-        if (sessionId == null || sessionId.isBlank() || usage == null || usage.isEmpty()) {
+        if (usage == null || usage.isEmpty()) {
             return;
         }
         Session session = sessionStore.findById(sessionId).orElse(null);
