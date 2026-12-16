@@ -113,7 +113,7 @@ class ClawAgentServiceTest {
         Instant now = Instant.parse("2026-12-13T10:00:00Z");
         when(sessionStore.findById("ctx-1"))
                 .thenReturn(Optional.of(new Session("ctx-1", "Test", null, now, now, now, 600, 450)));
-        when(goalService.exceededBudgetGoal("ctx-1", 1050L)).thenReturn(Optional.of(
+        when(goalService.enforceTokenBudget("ctx-1", 1050L)).thenReturn(Optional.of(
                 new SessionGoal("ctx-1", "Ziel", GoalStatus.BUDGET_LIMITED, null, 1000L, now, null)));
 
         AgentResponse result = service.handle(new AgentCommand("Aufgabe", "ctx-1"));
@@ -122,11 +122,10 @@ class ClawAgentServiceTest {
         assertThat(result.iterations()).isZero();
         assertThat(result.sessionId()).isEqualTo("ctx-1");
         verify(aiProviderPort, never()).execute(any(AgentCommand.class), any(String.class), anyInt());
-        verify(goalService).markBudgetLimited("ctx-1", 1050L);
     }
 
     @Test
-    void handleMarksTheGoalWhenTheTurnExceedsTheBudget() {
+    void handleEnforcesTheGoalBudgetWhenTheTurnExceedsIt() {
         ClawAgentService service = new ClawAgentService(aiProviderPort, new ClawAgentProperties(8, 10),
                 new SkillProperties("./skills", List.of()), skillProvider, sessionService(), pluginHooks, goalService);
         Instant now = Instant.parse("2026-12-13T10:00:00Z");
@@ -136,13 +135,14 @@ class ClawAgentServiceTest {
         when(sessionStore.save(any())).thenAnswer(invocation -> invocation.getArgument(0));
         when(aiProviderPort.execute(any(AgentCommand.class), any(String.class), eq(8)))
                 .thenReturn(new AgentResponse("Antwort", now, List.of(), 1, null, new TokenUsage(200, 150)));
-        when(goalService.markBudgetLimited("ctx-1", 1050L)).thenReturn(Optional.of(
+        when(goalService.enforceTokenBudget("ctx-1", 700L)).thenReturn(Optional.empty());
+        when(goalService.enforceTokenBudget("ctx-1", 1050L)).thenReturn(Optional.of(
                 new SessionGoal("ctx-1", "Ziel", GoalStatus.BUDGET_LIMITED, "Notiz", 900L, now, null)));
 
         AgentResponse result = service.handle(new AgentCommand("Aufgabe", "ctx-1"));
 
         assertThat(result.content()).isEqualTo("Antwort");
-        verify(goalService).markBudgetLimited("ctx-1", 1050L);
+        assertThat(result.usage()).isEqualTo(new TokenUsage(200, 150));
     }
 
     @Test

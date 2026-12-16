@@ -778,7 +778,7 @@ Zusätzlich zur Agent-API stehen Gateway-Endpoints zur Verfügung:
 | `/api/v1/cron-jobs/{id}` | DELETE | Cron-Job löschen |
 | `/api/v1/cron-jobs/{id}/execute` | POST | Cron-Job manuell ausführen |
 | `/api/v1/sessions/{id}/goal` | GET | Aktuelles Session-Ziel abfragen (404 ohne Ziel) |
-| `/api/v1/sessions/{id}/goal/start` | POST | Ziel starten (`{"objective": "..."}`; 409 wenn bereits eins existiert) |
+| `/api/v1/sessions/{id}/goal/start` | POST | Ziel starten (`{"objective": "...", "tokenBudget": 100000}`; `tokenBudget` optional; 409 wenn bereits eins existiert) |
 | `/api/v1/sessions/{id}/goal/edit` | POST | Ziel umformulieren (`{"objective": "..."}`) |
 | `/api/v1/sessions/{id}/goal/pause` | POST | Ziel pausieren |
 | `/api/v1/sessions/{id}/goal/resume` | POST | Ziel fortsetzen (409 nach complete) |
