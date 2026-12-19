@@ -1,5 +1,5 @@
-# JClaw-Konfiguration (JSON5)
-# Kommentare sind erlaubt, Trailing Commas werden unterstützt.
+// JClaw-Konfiguration (JSON5)
+// Kommentare sind erlaubt, Trailing Commas werden unterstützt.
 
 {
   // Gateway-Einstellungen (nicht implementiert in Phase 1)

@@ -2,11 +2,10 @@ package biz.brumm.config.json5;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.boot.EnvironmentPostProcessor;
 import org.springframework.boot.SpringApplication;
-import org.springframework.boot.env.EnvironmentPostProcessor;
 import org.springframework.core.env.ConfigurableEnvironment;
 import org.springframework.core.env.MapPropertySource;
-import org.springframework.core.io.ClassPathResource;
 
 import java.io.IOException;
 import java.nio.file.Path;
@@ -28,21 +27,23 @@ public class Json5ConfigEnvironmentPostProcessor implements EnvironmentPostProce
     public void postProcessEnvironment(ConfigurableEnvironment environment, SpringApplication application) {
         try {
             Path configDir = determineConfigDir(environment);
-            Map<String, String> properties = Json5ConfigLoader.load(configDir, CONFIG_FILE);
+            Map<String, String> rawProperties = Json5ConfigLoader.loadRaw(configDir, CONFIG_FILE);
 
-            if (properties.isEmpty()) {
+            if (rawProperties.isEmpty()) {
                 log.info("Keine JSON5-Konfiguration gefunden oder Datei leer.");
                 return;
             }
 
-            // Validierung
+            // Validierung gegen die rohen JSON5-Kurzschlüssel
             try {
-                Json5ConfigValidator.validate(properties);
+                Json5ConfigValidator.validate(rawProperties);
                 log.info("JSON5-Konfiguration validiert: keine Fehler.");
             } catch (Json5ConfigValidationException e) {
                 log.error("JSON5-Konfiguration ungültig:\n{}", e.getMessage());
                 throw e;
             }
+
+            Map<String, String> properties = Json5ConfigLoader.mapToSpringProperties(rawProperties);
 
             // Als PropertySource registrieren (höchste Priorität)
             Map<String, Object> sourceMap = new java.util.LinkedHashMap<>(properties);
