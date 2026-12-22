@@ -4,6 +4,7 @@ import biz.brumm.config.MemoryVaultProperties;
 import biz.brumm.domain.model.ConversationMessage;
 import biz.brumm.domain.model.MemoryDocument;
 import biz.brumm.domain.port.out.MemoryVaultStore;
+import biz.brumm.domain.service.SlugNormalizer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -19,7 +20,6 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.regex.Matcher;
@@ -217,24 +217,6 @@ public class MarkdownMemoryVault implements MemoryVaultStore {
     }
 
     static String slugify(String value) {
-        if (value == null || value.isBlank()) {
-            return "memory";
-        }
-        String lower = value.toLowerCase(Locale.ROOT);
-        StringBuilder slug = new StringBuilder(lower.length());
-        boolean separator = false;
-        for (int i = 0; i < lower.length(); i++) {
-            char c = lower.charAt(i);
-            if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) {
-                if (separator && !slug.isEmpty()) {
-                    slug.append('-');
-                }
-                slug.append(c);
-                separator = false;
-            } else {
-                separator = true;
-            }
-        }
-        return slug.isEmpty() ? "memory" : slug.toString();
+        return SlugNormalizer.normalize(value, "memory");
     }
 }

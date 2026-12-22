@@ -64,6 +64,17 @@ class FileSystemSkillWorkshopWriterTest {
     @Test
     void contentHashIsEmptyForMissingSkill() {
         assertThat(writer().contentHash("nicht-da")).isEmpty();
+        FileSystemSkillWorkshopWriter noDir = new FileSystemSkillWorkshopWriter(
+                new SkillProperties(tempDir.resolve("missing").toString(), List.of()));
+        assertThat(noDir.exists("nicht-da")).isFalse();
+        assertThat(noDir.contentHash("nicht-da")).isEmpty();
+    }
+
+    @Test
+    void emptySkillDirectoryIsReportedAsMissing() throws IOException {
+        Files.createDirectories(tempDir.resolve("empty-skill"));
+
+        assertThat(writer().exists("empty-skill")).isFalse();
     }
 
     @Test

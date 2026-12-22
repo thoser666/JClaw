@@ -86,6 +86,17 @@ class MarkdownMemoryVaultTest {
     }
 
     @Test
+    void storeWrapsWriteErrorsAsIllegalState() throws Exception {
+        Path notADirectory = tempDir.resolve("vault-file");
+        Files.writeString(notADirectory, "kein Verzeichnis");
+        MarkdownMemoryVault vault = vault(notADirectory);
+
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> vault.store(
+                        new MemoryDocument("conv", "Titel", Instant.now(), List.of(), "Inhalt")))
+                .isInstanceOf(IllegalStateException.class);
+    }
+
+    @Test
     void storeKeepsTraversalConversationIdInsideVault() {
         Path vaultDir = tempDir.resolve("vault");
         MarkdownMemoryVault vault = vault(vaultDir);
