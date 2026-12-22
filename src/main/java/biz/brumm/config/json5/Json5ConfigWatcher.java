@@ -61,8 +61,6 @@ public class Json5ConfigWatcher implements AutoCloseable {
         executor.submit(this::watchLoop);
     }
 
-    // watchService.poll(1, TimeUnit.SECONDS) blockiert; sleep ist reines Debounce nach einem Event.
-    @SuppressWarnings("BusyWait")
     private void watchLoop() {
         while (running.get()) {
             try {
@@ -76,6 +74,7 @@ public class Json5ConfigWatcher implements AutoCloseable {
                                     changedFile, DEBOUNCE_MILLIS);
 
                             // Debounce: Warten, bis die Datei fertig geschrieben ist
+                            //noinspection BusyWait
                             Thread.sleep(DEBOUNCE_MILLIS);
 
                             // Doppelten Event verarbeiten
@@ -117,8 +116,8 @@ public class Json5ConfigWatcher implements AutoCloseable {
         running.set(false);
         executor.shutdownNow();
         try {
-            boolean terminated = executor.awaitTermination(2, TimeUnit.SECONDS);
-            log.debug("JSON5-Konfigurationsüberwachung: awaitTermination={}.", terminated);
+            log.debug("JSON5-Konfigurationsüberwachung beendet: awaitTermination={}.",
+                    executor.awaitTermination(2, TimeUnit.SECONDS));
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }

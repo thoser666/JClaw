@@ -310,11 +310,10 @@ public class SlackChannelAdapter implements ChannelAdapter {
         void close() throws Exception;
     }
 
-    // Die WebSocket-Session wird im SessionHandle gehalten und dort geschlossen.
-    @SuppressWarnings("resource")
     private static SessionHandle connectSocket(String webSocketUrl, SocketMessageHandler handler)
             throws Exception {
         WebSocketContainer container = ContainerProvider.getWebSocketContainer();
+        //noinspection resource
         Session session = container.connectToServer(new ClientEndpointImpl(handler), URI.create(webSocketUrl));
         return new SessionHandle() {
             @Override

@@ -448,10 +448,9 @@ public class BuzzChannelAdapter implements ChannelAdapter {
         void close() throws Exception;
     }
 
-    // Session gehoert dem zurueckgegebenen Handle und wird in dessen close() geschlossen.
-    @SuppressWarnings("resource")
     private static SessionHandle connectSocket(String webSocketUrl, SocketMessageHandler handler)
             throws Exception {
+        //noinspection resource
         Session session = ContainerProvider.getWebSocketContainer()
                 .connectToServer(new ClientEndpointImpl(handler), URI.create(webSocketUrl));
         return new SessionHandle() {

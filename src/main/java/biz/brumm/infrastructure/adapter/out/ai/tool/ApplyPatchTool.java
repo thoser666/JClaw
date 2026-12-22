@@ -71,6 +71,7 @@ public class ApplyPatchTool implements AgentTool {
             if (line.startsWith("*** ")) {
                 if (line.equals(END)) {
                     index++;
+                    //noinspection WhileCanBeDoWhile
                     while (index < lines.size() && lines.get(index).isBlank()) {
                         index++;
                     }
