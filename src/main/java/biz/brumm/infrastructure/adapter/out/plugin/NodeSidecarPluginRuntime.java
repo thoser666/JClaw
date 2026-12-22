@@ -74,6 +74,7 @@ import java.util.concurrent.ConcurrentHashMap;
 public class NodeSidecarPluginRuntime implements Closeable, PluginHookDispatcher {
 
     private static final Logger log = LoggerFactory.getLogger(NodeSidecarPluginRuntime.class);
+    private static final String METADATA_REASON = "reason";
 
     private final PluginProvider pluginProvider;
     private final EntryPointResolver entryPointResolver;
@@ -129,7 +130,7 @@ public class NodeSidecarPluginRuntime implements Closeable, PluginHookDispatcher
             log.warn("Plugin '{}' wird NICHT in den Sidecar geladen (Install-Provenance): {} (Control-Plane-only).",
                     plugin.id(), provenanceBlock.get().message());
             Map<String, String> metadata = pluginMetadata(plugin, pluginId, provenance);
-            metadata.put("reason", "provenance");
+            metadata.put(METADATA_REASON, "provenance");
             metadata.put("detail", provenanceBlock.get().message());
             auditPluginLoad(AuditOutcome.BLOCKED, pluginId, metadata);
             return Optional.empty();
@@ -147,7 +148,7 @@ public class NodeSidecarPluginRuntime implements Closeable, PluginHookDispatcher
             log.warn("Plugin '{}' wird NICHT in den Sidecar geladen (before_install-Hook blockiert): {}",
                     plugin.id(), installDecision.message());
             Map<String, String> metadata = pluginMetadata(plugin, pluginId, provenance);
-            metadata.put("reason", "before_install_hook");
+            metadata.put(METADATA_REASON, "before_install_hook");
             metadata.put("detail", installDecision.message());
             auditPluginLoad(AuditOutcome.BLOCKED, pluginId, metadata);
             return Optional.empty();
@@ -156,7 +157,7 @@ public class NodeSidecarPluginRuntime implements Closeable, PluginHookDispatcher
         if (entryFile.isEmpty()) {
             log.info("Plugin '{}' hat keinen auflösbaren Entry-Point - nur Control-Plane.", plugin.id());
             Map<String, String> metadata = pluginMetadata(plugin, pluginId, provenance);
-            metadata.put("reason", "no_entry_point");
+            metadata.put(METADATA_REASON, "no_entry_point");
             auditPluginLoad(AuditOutcome.FAILED, pluginId, metadata);
             return Optional.empty();
         }

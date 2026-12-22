@@ -71,15 +71,12 @@ class AuditApiIntegrationTest {
                 .andExpect(status().isUnauthorized());
 
         List<AuditEvent> failures = events("auth.failed", AuditOutcome.BLOCKED);
-        assertThat(failures).anySatisfy(event -> {
-            assertThat(event.actor()).isEqualTo("anonymous");
-            assertThat(event.metadata()).containsEntry("reason", "missing_or_invalid_header");
-        });
-        assertThat(failures).anySatisfy(event -> {
-            assertThat(event.metadata()).containsEntry("reason", "invalid_token");
-            assertThat(event.metadata().get("path")).isEqualTo("/api/v1/audit/verify");
-        });
-        assertThat(failures).allSatisfy(event -> assertThat(event.metadata().get("path")).doesNotContain("ungueltig"));
+        assertThat(failures)
+                .anyMatch(event -> "anonymous".equals(event.actor())
+                        && "missing_or_invalid_header".equals(event.metadata().get("reason")))
+                .anyMatch(event -> "invalid_token".equals(event.metadata().get("reason"))
+                        && "/api/v1/audit/verify".equals(event.metadata().get("path")))
+                .allMatch(event -> !event.metadata().get("path").contains("ungueltig"));
     }
 
     @Test
@@ -100,16 +97,13 @@ class AuditApiIntegrationTest {
                 .andExpect(jsonPath("$.valid").value(true));
 
         List<AuditEvent> created = events("auth.token_created", AuditOutcome.ALLOWED);
-        assertThat(created).anySatisfy(event -> {
-            assertThat(event.metadata()).containsEntry("tokenName", "audit-integration");
-            assertThat(event.metadata()).containsKey("tokenId");
-            assertThat(event.metadata().get("tokenId")).isNotBlank();
-        });
-        assertThat(created).allSatisfy(event -> {
-            assertThat(event.actor()).doesNotContain(rawToken);
-            assertThat(event.target()).doesNotContain(rawToken);
-            assertThat(event.metadataJson()).doesNotContain(rawToken);
-        });
+        assertThat(created)
+                .anyMatch(event -> "audit-integration".equals(event.metadata().get("tokenName"))
+                        && event.metadata().get("tokenId") != null
+                        && !event.metadata().get("tokenId").isBlank())
+                .noneMatch(event -> event.actor().contains(rawToken)
+                        || event.target().contains(rawToken)
+                        || event.metadataJson().contains(rawToken));
 
         MvcResult list = mockMvc.perform(get("/api/v1/auth/tokens"))
                 .andExpect(status().isOk())
@@ -128,10 +122,8 @@ class AuditApiIntegrationTest {
 
         List<AuditEvent> deleted = events("auth.token_deleted", AuditOutcome.ALLOWED);
         String deletedId = tokenId;
-        assertThat(deleted).anySatisfy(event -> {
-            assertThat(event.target()).isEqualTo("token:" + deletedId);
-            assertThat(event.metadata()).containsEntry("tokenId", deletedId);
-        });
+        assertThat(deleted).anyMatch(event -> ("token:" + deletedId).equals(event.target())
+                && deletedId.equals(event.metadata().get("tokenId")));
     }
 
     @Test
@@ -143,13 +135,10 @@ class AuditApiIntegrationTest {
                 .andExpect(status().isForbidden());
 
         List<AuditEvent> blocked = events("remote_control.access", AuditOutcome.BLOCKED);
-        assertThat(blocked).anySatisfy(event -> {
-            assertThat(event.target()).isEqualTo("/api/v1/browser/relays");
-            assertThat(event.actor()).startsWith("token:");
-            assertThat(event.metadata())
-                    .containsEntry("method", "GET")
-                    .containsEntry("reason", "disabled");
-        });
+        assertThat(blocked).anyMatch(event -> "/api/v1/browser/relays".equals(event.target())
+                && event.actor().startsWith("token:")
+                && "GET".equals(event.metadata().get("method"))
+                && "disabled".equals(event.metadata().get("reason")));
     }
 
     @Test
@@ -161,10 +150,8 @@ class AuditApiIntegrationTest {
                 .andExpect(jsonPath("$.status").value("skipped"));
 
         List<AuditEvent> applied = events("config.apply", AuditOutcome.ALLOWED);
-        assertThat(applied).anySatisfy(event -> {
-            assertThat(event.target()).isEqualTo("openclaw.json");
-            assertThat(event.metadata()).containsEntry("status", "skipped");
-        });
+        assertThat(applied).anyMatch(event -> "openclaw.json".equals(event.target())
+                && "skipped".equals(event.metadata().get("status")));
     }
 
     @Test

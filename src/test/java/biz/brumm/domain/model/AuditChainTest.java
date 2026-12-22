@@ -33,31 +33,33 @@ class AuditChainTest {
         String base = AuditChain.entryHash(1, BASE, "actor", "session", "tool.call", "target",
                 "ALLOWED", "{}", AuditChain.GENESIS_HASH);
 
-        assertThat(base).hasSize(64).matches("[0-9a-f]{64}");
-        assertThat(base).isEqualTo(AuditChain.entryHash(1, BASE, "actor", "session", "tool.call", "target",
-                "ALLOWED", "{}", AuditChain.GENESIS_HASH));
-        assertThat(base).isNotEqualTo(AuditChain.entryHash(2, BASE, "actor", "session", "tool.call", "target",
-                "ALLOWED", "{}", AuditChain.GENESIS_HASH));
-        assertThat(base).isNotEqualTo(AuditChain.entryHash(1, BASE.plusSeconds(1), "actor", "session",
-                "tool.call", "target", "ALLOWED", "{}", AuditChain.GENESIS_HASH));
-        assertThat(base).isNotEqualTo(AuditChain.entryHash(1, BASE, "other", "session", "tool.call", "target",
-                "ALLOWED", "{}", AuditChain.GENESIS_HASH));
-        assertThat(base).isNotEqualTo(AuditChain.entryHash(1, BASE, "actor", "other", "tool.call", "target",
-                "ALLOWED", "{}", AuditChain.GENESIS_HASH));
-        assertThat(base).isNotEqualTo(AuditChain.entryHash(1, BASE, "actor", "session", "other", "target",
-                "ALLOWED", "{}", AuditChain.GENESIS_HASH));
-        assertThat(base).isNotEqualTo(AuditChain.entryHash(1, BASE, "actor", "session", "tool.call", "other",
-                "ALLOWED", "{}", AuditChain.GENESIS_HASH));
-        assertThat(base).isNotEqualTo(AuditChain.entryHash(1, BASE, "actor", "session", "tool.call", "target",
-                "BLOCKED", "{}", AuditChain.GENESIS_HASH));
-        assertThat(base).isNotEqualTo(AuditChain.entryHash(1, BASE, "actor", "session", "tool.call", "target",
-                "ALLOWED", "{\"k\":\"v\"}", AuditChain.GENESIS_HASH));
-        assertThat(base).isNotEqualTo(AuditChain.entryHash(1, BASE, "actor", "session", "tool.call", "target",
-                "ALLOWED", "{}", "1".repeat(64)));
-        assertThat(base).isNotEqualTo(AuditChain.entryHash(1, BASE, null, null, "tool.call", null,
-                "ALLOWED", null, AuditChain.GENESIS_HASH));
-        assertThat(base).isNotEqualTo(AuditChain.entryHash(1, BASE.plusNanos(1_000), "actor", "session",
-                "tool.call", "target", "ALLOWED", "{}", AuditChain.GENESIS_HASH));
+        assertThat(base)
+                .hasSize(64)
+                .matches("[0-9a-f]{64}")
+                .isEqualTo(AuditChain.entryHash(1, BASE, "actor", "session", "tool.call", "target",
+                        "ALLOWED", "{}", AuditChain.GENESIS_HASH))
+                .isNotEqualTo(AuditChain.entryHash(2, BASE, "actor", "session", "tool.call", "target",
+                        "ALLOWED", "{}", AuditChain.GENESIS_HASH))
+                .isNotEqualTo(AuditChain.entryHash(1, BASE.plusSeconds(1), "actor", "session",
+                        "tool.call", "target", "ALLOWED", "{}", AuditChain.GENESIS_HASH))
+                .isNotEqualTo(AuditChain.entryHash(1, BASE, "other", "session", "tool.call", "target",
+                        "ALLOWED", "{}", AuditChain.GENESIS_HASH))
+                .isNotEqualTo(AuditChain.entryHash(1, BASE, "actor", "other", "tool.call", "target",
+                        "ALLOWED", "{}", AuditChain.GENESIS_HASH))
+                .isNotEqualTo(AuditChain.entryHash(1, BASE, "actor", "session", "other", "target",
+                        "ALLOWED", "{}", AuditChain.GENESIS_HASH))
+                .isNotEqualTo(AuditChain.entryHash(1, BASE, "actor", "session", "tool.call", "other",
+                        "ALLOWED", "{}", AuditChain.GENESIS_HASH))
+                .isNotEqualTo(AuditChain.entryHash(1, BASE, "actor", "session", "tool.call", "target",
+                        "BLOCKED", "{}", AuditChain.GENESIS_HASH))
+                .isNotEqualTo(AuditChain.entryHash(1, BASE, "actor", "session", "tool.call", "target",
+                        "ALLOWED", "{\"k\":\"v\"}", AuditChain.GENESIS_HASH))
+                .isNotEqualTo(AuditChain.entryHash(1, BASE, "actor", "session", "tool.call", "target",
+                        "ALLOWED", "{}", "1".repeat(64)))
+                .isNotEqualTo(AuditChain.entryHash(1, BASE, null, null, "tool.call", null,
+                        "ALLOWED", null, AuditChain.GENESIS_HASH))
+                .isNotEqualTo(AuditChain.entryHash(1, BASE.plusNanos(1_000), "actor", "session",
+                        "tool.call", "target", "ALLOWED", "{}", AuditChain.GENESIS_HASH));
     }
 
     @Test
@@ -216,9 +218,10 @@ class AuditChainTest {
         assertThat(AuditMetadataJson.write(metadata)).isEqualTo(json);
 
         Map<String, String> parsed = AuditMetadataJson.parse(json);
-        assertThat(parsed).containsEntry("z", "letzter");
-        assertThat(parsed.get("a")).isEqualTo("Wert mit \"Quote\", \\ und \n Zeile \t tab \u0001");
-        assertThat(parsed).doesNotContainKey("secret");
+        assertThat(parsed)
+                .containsEntry("z", "letzter")
+                .containsEntry("a", "Wert mit \"Quote\", \\ und \n Zeile \t tab \u0001")
+                .doesNotContainKey("secret");
     }
 
     @Test

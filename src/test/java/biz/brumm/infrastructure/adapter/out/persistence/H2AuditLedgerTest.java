@@ -196,8 +196,9 @@ class H2AuditLedgerTest {
 
     @Test
     void queryRejectsInvalidBoundsAndPagination() {
-        assertThatThrownBy(() -> AuditQuery.of(Instant.parse("2026-01-02T00:00:00Z"),
-                Instant.parse("2026-01-01T00:00:00Z"), null, null, null, 0, 10))
+        Instant from = Instant.parse("2026-01-02T00:00:00Z");
+        Instant to = Instant.parse("2026-01-01T00:00:00Z");
+        assertThatThrownBy(() -> AuditQuery.of(from, to, null, null, null, 0, 10))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("from");
         assertThatThrownBy(() -> AuditQuery.of(null, null, null, null, null, -1, 10))
@@ -308,16 +309,18 @@ class H2AuditLedgerTest {
     @Test
     void pruneThroughValidatesSequenceAndHash() {
         List<AuditEvent> events = seedThree();
+        String firstHash = events.get(0).entryHash();
+        String thirdHash = events.get(2).entryHash();
 
         assertThatThrownBy(() -> ledger.pruneThrough(1, "falscher-hash"))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("Hash");
-        assertThatThrownBy(() -> ledger.pruneThrough(99, events.get(2).entryHash()))
+        assertThatThrownBy(() -> ledger.pruneThrough(99, thirdHash))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("Anchor");
 
-        ledger.pruneThrough(1, events.get(0).entryHash());
-        assertThatThrownBy(() -> ledger.pruneThrough(1, events.get(0).entryHash()))
+        ledger.pruneThrough(1, firstHash);
+        assertThatThrownBy(() -> ledger.pruneThrough(1, firstHash))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("bereits bereinigt");
         assertThat(ledger.anchor().prunedThroughSequence()).isEqualTo(1);

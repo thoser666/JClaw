@@ -234,7 +234,7 @@ public class ChannelService {
             metadata.put("externalId", externalId);
             metadata.put("sessionId", sessionId);
             metadata.put("bindingType", bindingType == null ? "" : bindingType.name());
-            auditService.record(AuditEventTypes.CHANNEL_BINDING_CREATED, AuditOutcome.ALLOWED,
+            auditService.write(AuditEventTypes.CHANNEL_BINDING_CREATED, AuditOutcome.ALLOWED,
                     AuditService.SYSTEM_ACTOR, sessionId, binding.id(), metadata);
         }
         return saved;
@@ -243,7 +243,7 @@ public class ChannelService {
     public void deleteBinding(String id) {
         channelStore.deleteBindingById(id);
         if (auditService != null) {
-            auditService.record(AuditEventTypes.CHANNEL_BINDING_DELETED, AuditOutcome.ALLOWED,
+            auditService.write(AuditEventTypes.CHANNEL_BINDING_DELETED, AuditOutcome.ALLOWED,
                     AuditService.SYSTEM_ACTOR, null, id, Map.of("bindingId", id == null ? "" : id));
         }
     }

@@ -23,7 +23,7 @@ import static org.mockito.Mockito.verify;
 class RemoteControlAuditTest {
 
     @Test
-    void disabledAccessIsAuditedAsBlocked() throws Exception {
+    void disabledAccessIsAuditedAsBlocked() {
         AuditService auditService = mock(AuditService.class);
         RemoteControlInterceptor interceptor = new RemoteControlInterceptor(
                 new RemoteControlProperties(false, false), true, auditService);
@@ -40,7 +40,7 @@ class RemoteControlAuditTest {
     }
 
     @Test
-    void allowedAccessUsesAuthenticatedActor() throws Exception {
+    void allowedAccessUsesAuthenticatedActor() {
         AuditService auditService = mock(AuditService.class);
         RemoteControlInterceptor interceptor = new RemoteControlInterceptor(
                 new RemoteControlProperties(true, false), true, auditService);
@@ -54,7 +54,7 @@ class RemoteControlAuditTest {
         assertThat(allowed).isTrue();
         @SuppressWarnings("unchecked")
         ArgumentCaptor<Map<String, String>> metadata = ArgumentCaptor.forClass(Map.class);
-        verify(auditService).record(eq(AuditEventTypes.REMOTE_CONTROL_ACCESS), eq(AuditOutcome.ALLOWED),
+        verify(auditService).write(eq(AuditEventTypes.REMOTE_CONTROL_ACCESS), eq(AuditOutcome.ALLOWED),
                 eq("token:abc"), org.mockito.ArgumentMatchers.isNull(), eq("/api/v1/computer-use/sessions"),
                 metadata.capture());
         assertThat(metadata.getValue())
@@ -66,7 +66,7 @@ class RemoteControlAuditTest {
     void auditWriteFailureBlocksRemoteControlFailClosed() throws Exception {
         AuditService auditService = mock(AuditService.class);
         doThrow(new AuditWriteException("db kaputt", new RuntimeException()))
-                .when(auditService).record(any(), any(), any(), any(), any(), any());
+                .when(auditService).write(any(), any(), any(), any(), any(), any());
         RemoteControlInterceptor interceptor = new RemoteControlInterceptor(
                 new RemoteControlProperties(true, false), true, auditService);
         MockHttpServletRequest request = new MockHttpServletRequest("GET", "/api/v1/browser/relays");

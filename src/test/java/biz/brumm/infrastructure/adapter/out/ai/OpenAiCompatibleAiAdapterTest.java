@@ -176,7 +176,7 @@ class OpenAiCompatibleAiAdapterTest {
     }
 
     @Test
-    void toolCallIsAuditedAsAllowed() throws Exception {
+    void toolCallIsAuditedAsAllowed() {
         AtomicInteger requests = new AtomicInteger();
         HttpServer server = startServer(requests, 200, TOOL_CALL_BODY, 200, ANSWER_BODY);
         AuditService audit = mock(AuditService.class);
@@ -191,7 +191,7 @@ class OpenAiCompatibleAiAdapterTest {
     }
 
     @Test
-    void unknownToolCallIsAuditedAsBlocked() throws Exception {
+    void unknownToolCallIsAuditedAsBlocked() {
         AtomicInteger requests = new AtomicInteger();
         HttpServer server = startServer(requests, 200, TOOL_CALL_BODY, 200, ANSWER_BODY);
         AuditService audit = mock(AuditService.class);

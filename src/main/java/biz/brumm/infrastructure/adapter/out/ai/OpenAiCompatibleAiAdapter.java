@@ -103,6 +103,7 @@ public class OpenAiCompatibleAiAdapter implements AiProviderPort {
     }
 
     @org.springframework.beans.factory.annotation.Autowired
+    @SuppressWarnings({"deprecation", "java:S1874"})
     public OpenAiCompatibleAiAdapter(OpenAiProperties properties, List<AgentTool> tools,
                                      org.springframework.beans.factory.ObjectProvider<McpToolRegistry> mcpToolRegistry,
                                      ChatMemory chatMemory, ToolPolicy toolPolicy,

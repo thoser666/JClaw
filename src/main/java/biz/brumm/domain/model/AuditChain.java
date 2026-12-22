@@ -47,12 +47,9 @@ public final class AuditChain {
         if (anchor == null) {
             return AuditVerification.invalid(0, 0, 0, "Anchor fehlt.");
         }
-        if (anchor.lastSequence() < 0 || anchor.prunedThroughSequence() < 0
-                || anchor.prunedThroughSequence() > anchor.lastSequence()) {
-            return AuditVerification.invalid(0, 0, 0, "Anchor enthaelt ungueltige Sequenzgrenzen.");
-        }
-        if (!isValidHash(anchor.lastHash()) || !isValidHash(anchor.prunedThroughHash())) {
-            return AuditVerification.invalid(0, 0, 0, "Anchor enthaelt ungueltige Hashes.");
+        String anchorError = validateAnchor(anchor);
+        if (anchorError != null) {
+            return AuditVerification.invalid(0, 0, 0, anchorError);
         }
         List<AuditEvent> ordered = events == null ? List.of() : events;
         long expectedSequence = anchor.prunedThroughSequence() + 1;
@@ -60,54 +57,81 @@ public final class AuditChain {
         AuditEvent first = null;
         AuditEvent last = null;
         long checked = 0;
-
         for (AuditEvent event : ordered) {
             if (first == null) {
                 first = event;
             }
-            if (event.sequence() != expectedSequence) {
-                return AuditVerification.invalid(checked, first.sequence(), last == null ? 0 : last.sequence(),
-                        "Sequenzluecke oder fehlendes Ereignis bei Sequenz " + expectedSequence
-                                + " (gefunden: " + event.sequence() + ").");
-            }
-            if (!expectedPrevHash.equals(event.prevHash())) {
-                return AuditVerification.invalid(checked, first.sequence(), last == null ? 0 : last.sequence(),
-                        "Hash-Kette unterbrochen bei Sequenz " + event.sequence() + ".");
-            }
-            String computed = entryHash(event.sequence(), event.timestamp(), event.actor(), event.sessionId(),
-                    event.eventType(), event.target(), event.outcome() == null ? "" : event.outcome().name(),
-                    event.metadataJson(), event.prevHash());
-            if (!computed.equals(event.entryHash())) {
-                return AuditVerification.invalid(checked, first.sequence(), last == null ? 0 : last.sequence(),
-                        "Manipulation erkannt bei Sequenz " + event.sequence() + ".");
+            String failure = checkEvent(event, expectedSequence, expectedPrevHash);
+            if (failure != null) {
+                long lastSequence = last == null ? 0 : last.sequence();
+                return AuditVerification.invalid(checked, first.sequence(), lastSequence, failure);
             }
             expectedPrevHash = event.entryHash();
             expectedSequence++;
             last = event;
             checked++;
         }
+        return checkHead(anchor, first, last, checked);
+    }
 
+    private static String validateAnchor(AuditAnchor anchor) {
+        if (anchor.lastSequence() < 0 || anchor.prunedThroughSequence() < 0
+                || anchor.prunedThroughSequence() > anchor.lastSequence()) {
+            return "Anchor enthaelt ungueltige Sequenzgrenzen.";
+        }
+        if (!isValidHash(anchor.lastHash()) || !isValidHash(anchor.prunedThroughHash())) {
+            return "Anchor enthaelt ungueltige Hashes.";
+        }
+        return null;
+    }
+
+    private static String checkEvent(AuditEvent event, long expectedSequence, String expectedPrevHash) {
+        if (event.sequence() != expectedSequence) {
+            return "Sequenzluecke oder fehlendes Ereignis bei Sequenz " + expectedSequence
+                    + " (gefunden: " + event.sequence() + ").";
+        }
+        if (!expectedPrevHash.equals(event.prevHash())) {
+            return "Hash-Kette unterbrochen bei Sequenz " + event.sequence() + ".";
+        }
+        String computed = entryHash(event.sequence(), event.timestamp(), event.actor(), event.sessionId(),
+                event.eventType(), event.target(), event.outcome() == null ? "" : event.outcome().name(),
+                event.metadataJson(), event.prevHash());
+        if (!computed.equals(event.entryHash())) {
+            return "Manipulation erkannt bei Sequenz " + event.sequence() + ".";
+        }
+        return null;
+    }
+
+    private static AuditVerification checkHead(AuditAnchor anchor, AuditEvent first, AuditEvent last, long checked) {
         if (last == null) {
-            if (anchor.lastSequence() != anchor.prunedThroughSequence()
-                    || !anchor.lastHash().equals(anchor.prunedThroughHash())) {
-                return AuditVerification.invalid(0, 0, 0,
-                        "Ereignisse fehlen am Ende (Anchor erwartet Sequenz " + anchor.lastSequence() + ").");
-            }
-            return AuditVerification.valid(0, 0, 0);
+            return checkEmptyChain(anchor);
         }
         if (last.sequence() != anchor.lastSequence()) {
-            String reason = last.sequence() < anchor.lastSequence()
-                    ? "Ereignisse fehlen am Ende (Anchor erwartet Sequenz " + anchor.lastSequence()
-                            + ", letzte Sequenz: " + last.sequence() + ")."
-                    : "Unerwartete Ereignisse hinter dem Anchor (Anchor: " + anchor.lastSequence()
-                            + ", letzte Sequenz: " + last.sequence() + ").";
-            return AuditVerification.invalid(checked, first.sequence(), last.sequence(), reason);
+            return AuditVerification.invalid(checked, first.sequence(), last.sequence(), tailMismatch(anchor, last));
         }
         if (!last.entryHash().equals(anchor.lastHash())) {
             return AuditVerification.invalid(checked, first.sequence(), last.sequence(),
                     "Anchor-Hash stimmt nicht mit dem letzten Ereignis ueberein.");
         }
         return AuditVerification.valid(checked, first.sequence(), last.sequence());
+    }
+
+    private static AuditVerification checkEmptyChain(AuditAnchor anchor) {
+        if (anchor.lastSequence() != anchor.prunedThroughSequence()
+                || !anchor.lastHash().equals(anchor.prunedThroughHash())) {
+            return AuditVerification.invalid(0, 0, 0,
+                    "Ereignisse fehlen am Ende (Anchor erwartet Sequenz " + anchor.lastSequence() + ").");
+        }
+        return AuditVerification.valid(0, 0, 0);
+    }
+
+    private static String tailMismatch(AuditAnchor anchor, AuditEvent last) {
+        if (last.sequence() < anchor.lastSequence()) {
+            return "Ereignisse fehlen am Ende (Anchor erwartet Sequenz " + anchor.lastSequence()
+                    + ", letzte Sequenz: " + last.sequence() + ").";
+        }
+        return "Unerwartete Ereignisse hinter dem Anchor (Anchor: " + anchor.lastSequence()
+                + ", letzte Sequenz: " + last.sequence() + ").";
     }
 
     /** {@code true}, wenn der Wert ein gueltiger SHA-256-Hash in Kleinschreibung ist. */

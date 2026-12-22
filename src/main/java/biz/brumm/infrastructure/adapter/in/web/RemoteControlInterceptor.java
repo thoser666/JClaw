@@ -67,7 +67,7 @@ public class RemoteControlInterceptor implements HandlerInterceptor {
 
         if (auditService != null) {
             try {
-                auditService.record(AuditEventTypes.REMOTE_CONTROL_ACCESS, AuditOutcome.ALLOWED,
+                auditService.write(AuditEventTypes.REMOTE_CONTROL_ACCESS, AuditOutcome.ALLOWED,
                         actor, null, path, metadata);
             } catch (AuditWriteException e) {
                 log.error("Remote-Control-Zugriff ohne Audit nicht erlaubt (fail-closed): {}", e.getMessage());

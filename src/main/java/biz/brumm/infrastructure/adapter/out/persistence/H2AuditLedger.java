@@ -38,6 +38,13 @@ public class H2AuditLedger implements AuditLedger {
     private static final String EVENT_COLUMNS =
             "sequence, occurred_at, actor, session_id, event_type, target, outcome, "
                     + "metadata_json, prev_hash, entry_hash";
+    private static final String SELECT_EVENTS = "SELECT " + EVENT_COLUMNS + " FROM audit_event";
+    private static final String FILTER_WHERE = " WHERE (CAST(? AS TIMESTAMP) IS NULL "
+            + "OR occurred_at >= CAST(? AS TIMESTAMP))"
+            + " AND (CAST(? AS TIMESTAMP) IS NULL OR occurred_at <= CAST(? AS TIMESTAMP))"
+            + " AND (CAST(? AS VARCHAR) IS NULL OR event_type = CAST(? AS VARCHAR))"
+            + " AND (CAST(? AS VARCHAR) IS NULL OR outcome = CAST(? AS VARCHAR))"
+            + " AND (CAST(? AS VARCHAR) IS NULL OR actor = CAST(? AS VARCHAR))";
 
     private final JdbcTemplate jdbc;
     private final TransactionTemplate txTemplate;
@@ -65,7 +72,7 @@ public class H2AuditLedger implements AuditLedger {
         AuditOutcome outcome = draft.outcome() == null ? AuditOutcome.FAILED : draft.outcome();
         writeLock.lock();
         try {
-            AuditEvent appended = txTemplate.execute(status -> {
+            return txTemplate.execute(status -> {
                 AuditAnchor anchor = selectAnchorForUpdate();
                 long sequence = anchor.lastSequence() + 1;
                 String prevHash = anchor.lastHash();
@@ -79,10 +86,6 @@ public class H2AuditLedger implements AuditLedger {
                 return new AuditEvent(sequence, timestamp, draft.actor(), draft.sessionId(), draft.eventType(),
                         draft.target(), outcome, metadataJson, prevHash, entryHash);
             });
-            if (appended == null) {
-                throw new IllegalStateException("Audit-Append lieferte kein Ergebnis.");
-            }
-            return appended;
         } finally {
             writeLock.unlock();
         }
@@ -90,30 +93,28 @@ public class H2AuditLedger implements AuditLedger {
 
     @Override
     public AuditPage query(AuditQuery query) {
-        StringBuilder where = new StringBuilder();
-        List<Object> args = new ArrayList<>();
-        appendCondition(where, args, "occurred_at >= ?", query.from() == null ? null : Timestamp.from(query.from()));
-        appendCondition(where, args, "occurred_at <= ?", query.to() == null ? null : Timestamp.from(query.to()));
-        appendCondition(where, args, "event_type = ?", query.eventType());
-        appendCondition(where, args, "outcome = ?", query.outcome() == null ? null : query.outcome().name());
-        appendCondition(where, args, "actor = ?", query.actor());
+        Timestamp from = query.from() == null ? null : Timestamp.from(query.from());
+        Timestamp to = query.to() == null ? null : Timestamp.from(query.to());
+        String outcome = query.outcome() == null ? null : query.outcome().name();
+        Object[] filterArgs = {from, from, to, to, query.eventType(), query.eventType(),
+                outcome, outcome, query.actor(), query.actor()};
 
-        String whereClause = where.isEmpty() ? "" : " WHERE " + where;
-        Long total = jdbc.queryForObject("SELECT COUNT(*) FROM audit_event" + whereClause, Long.class,
-                args.toArray());
-        List<Object> pageArgs = new ArrayList<>(args);
+        Long total = jdbc.queryForObject("SELECT COUNT(*) FROM audit_event" + FILTER_WHERE, Long.class, filterArgs);
+        List<Object> pageArgs = new ArrayList<>();
+        for (Object arg : filterArgs) {
+            pageArgs.add(arg);
+        }
         pageArgs.add(query.size());
         pageArgs.add((long) query.page() * query.size());
         List<AuditEvent> events = jdbc.query(
-                "SELECT " + EVENT_COLUMNS + " FROM audit_event" + whereClause
-                        + " ORDER BY sequence DESC LIMIT ? OFFSET ?",
+                SELECT_EVENTS + FILTER_WHERE + " ORDER BY sequence DESC LIMIT ? OFFSET ?",
                 eventMapper(), pageArgs.toArray());
         return new AuditPage(events, query.page(), query.size(), total == null ? 0 : total);
     }
 
     @Override
     public List<AuditEvent> findAllOrdered() {
-        return jdbc.query("SELECT " + EVENT_COLUMNS + " FROM audit_event ORDER BY sequence ASC", eventMapper());
+        return jdbc.query(SELECT_EVENTS + " ORDER BY sequence ASC", eventMapper());
     }
 
     @Override
@@ -130,8 +131,7 @@ public class H2AuditLedger implements AuditLedger {
 
     @Override
     public List<AuditEvent> findExpired(Instant cutoff, int limit) {
-        return jdbc.query("SELECT " + EVENT_COLUMNS + " FROM audit_event WHERE occurred_at < ? "
-                        + "ORDER BY sequence ASC LIMIT ?",
+        return jdbc.query(SELECT_EVENTS + " WHERE occurred_at < ? ORDER BY sequence ASC LIMIT ?",
                 eventMapper(), Timestamp.from(cutoff), limit);
     }
 
@@ -173,17 +173,6 @@ public class H2AuditLedger implements AuditLedger {
         return rows.get(0);
     }
 
-    private static void appendCondition(StringBuilder where, List<Object> args, String condition, Object value) {
-        if (value == null) {
-            return;
-        }
-        if (!where.isEmpty()) {
-            where.append(" AND ");
-        }
-        where.append(condition);
-        args.add(value);
-    }
-
     private static RowMapper<AuditAnchor> anchorMapper() {
         return (rs, rowNum) -> new AuditAnchor(
                 rs.getLong("last_sequence"),
@@ -217,7 +206,7 @@ public class H2AuditLedger implements AuditLedger {
         }
         try {
             return AuditOutcome.valueOf(raw);
-        } catch (IllegalArgumentException e) {
+        } catch (IllegalArgumentException _) {
             return null;
         }
     }

@@ -70,7 +70,7 @@ public class AuthService {
         apiKeyStore.save(apiKey);
         log.info("API-Key '{}' erstellt.", name);
         if (auditService != null) {
-            auditService.record(AuditEventTypes.AUTH_TOKEN_CREATED, AuditOutcome.ALLOWED,
+            auditService.write(AuditEventTypes.AUTH_TOKEN_CREATED, AuditOutcome.ALLOWED,
                     AuditService.SYSTEM_ACTOR, null, "token:" + apiKey.id(),
                     java.util.Map.of("tokenId", apiKey.id(), "tokenName", name));
         }
@@ -80,7 +80,7 @@ public class AuthService {
     public boolean deleteApiKey(String id) {
         apiKeyStore.deleteById(id);
         if (auditService != null) {
-            auditService.record(AuditEventTypes.AUTH_TOKEN_DELETED, AuditOutcome.ALLOWED,
+            auditService.write(AuditEventTypes.AUTH_TOKEN_DELETED, AuditOutcome.ALLOWED,
                     AuditService.SYSTEM_ACTOR, null, "token:" + id,
                     java.util.Map.of("tokenId", id == null ? "" : id));
         }

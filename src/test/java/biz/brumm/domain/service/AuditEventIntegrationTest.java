@@ -153,14 +153,14 @@ class AuditEventIntegrationTest {
 
         @SuppressWarnings("unchecked")
         ArgumentCaptor<Map<String, String>> metadata = ArgumentCaptor.forClass(Map.class);
-        verify(audit).record(eq(AuditEventTypes.CHANNEL_BINDING_CREATED), eq(AuditOutcome.ALLOWED),
+        verify(audit).write(eq(AuditEventTypes.CHANNEL_BINDING_CREATED), eq(AuditOutcome.ALLOWED),
                 eq(AuditService.SYSTEM_ACTOR), eq("session-1"), eq(binding.id()), metadata.capture());
         assertThat(metadata.getValue())
                 .containsEntry("channelId", "ch-1")
                 .containsEntry("bindingId", binding.id())
                 .containsEntry("externalId", "ext-1")
                 .containsEntry("bindingType", "DM");
-        verify(audit).record(eq(AuditEventTypes.CHANNEL_BINDING_DELETED), eq(AuditOutcome.ALLOWED),
+        verify(audit).write(eq(AuditEventTypes.CHANNEL_BINDING_DELETED), eq(AuditOutcome.ALLOWED),
                 eq(AuditService.SYSTEM_ACTOR), isNull(), eq(binding.id()),
                 eq(Map.of("bindingId", binding.id())));
     }
@@ -179,7 +179,7 @@ class AuditEventIntegrationTest {
         String tokenId = saved.getValue().id();
         @SuppressWarnings("unchecked")
         ArgumentCaptor<Map<String, String>> metadata = ArgumentCaptor.forClass(Map.class);
-        verify(audit).record(eq(AuditEventTypes.AUTH_TOKEN_CREATED), eq(AuditOutcome.ALLOWED),
+        verify(audit).write(eq(AuditEventTypes.AUTH_TOKEN_CREATED), eq(AuditOutcome.ALLOWED),
                 eq(AuditService.SYSTEM_ACTOR), isNull(), eq("token:" + tokenId), metadata.capture());
         assertThat(metadata.getValue())
                 .containsEntry("tokenId", tokenId)
@@ -187,7 +187,7 @@ class AuditEventIntegrationTest {
         assertThat(metadata.getValue().values()).noneMatch(value -> value.contains(rawToken));
 
         authService.deleteApiKey(tokenId);
-        verify(audit).record(eq(AuditEventTypes.AUTH_TOKEN_DELETED), eq(AuditOutcome.ALLOWED),
+        verify(audit).write(eq(AuditEventTypes.AUTH_TOKEN_DELETED), eq(AuditOutcome.ALLOWED),
                 eq(AuditService.SYSTEM_ACTOR), isNull(), eq("token:" + tokenId),
                 eq(Map.of("tokenId", tokenId)));
     }

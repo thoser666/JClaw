@@ -95,7 +95,7 @@ public class AuditRestController {
         }
         try {
             return Instant.parse(value.trim());
-        } catch (DateTimeParseException e) {
+        } catch (DateTimeParseException _) {
             throw new IllegalArgumentException(parameter + " muss ein ISO-8601-Zeitpunkt sein (z. B. 2026-12-22T10:00:00Z).");
         }
     }
@@ -106,7 +106,7 @@ public class AuditRestController {
         }
         try {
             return AuditOutcome.valueOf(value.trim().toUpperCase(Locale.ROOT));
-        } catch (IllegalArgumentException e) {
+        } catch (IllegalArgumentException _) {
             throw new IllegalArgumentException("outcome muss ALLOWED, BLOCKED oder FAILED sein.");
         }
     }

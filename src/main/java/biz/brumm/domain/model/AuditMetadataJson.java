@@ -19,20 +19,18 @@ public final class AuditMetadataJson {
         if (metadata == null || metadata.isEmpty()) {
             return "{}";
         }
-        TreeMap<String, String> sorted = new TreeMap<>(metadata);
         StringBuilder sb = new StringBuilder("{");
         boolean first = true;
-        for (Map.Entry<String, String> entry : sorted.entrySet()) {
-            if (entry.getKey() == null || entry.getValue() == null) {
-                continue;
+        for (Map.Entry<String, String> entry : new TreeMap<>(metadata).entrySet()) {
+            if (entry.getKey() != null && entry.getValue() != null) {
+                if (!first) {
+                    sb.append(',');
+                }
+                first = false;
+                appendString(sb, entry.getKey());
+                sb.append(':');
+                appendString(sb, entry.getValue());
             }
-            if (!first) {
-                sb.append(',');
-            }
-            first = false;
-            appendString(sb, entry.getKey());
-            sb.append(':');
-            appendString(sb, entry.getValue());
         }
         return sb.append('}').toString();
     }
@@ -42,42 +40,50 @@ public final class AuditMetadataJson {
         if (json == null || json.isBlank()) {
             return Map.of();
         }
-        int i = skipWhitespace(json, 0);
-        if (i >= json.length() || json.charAt(i) != '{') {
+        int start = skipWhitespace(json, 0);
+        if (!isCharAt(json, start, '{')) {
             return Map.of();
         }
+        int position = skipWhitespace(json, start + 1);
         Map<String, String> result = new TreeMap<>();
-        i = skipWhitespace(json, i + 1);
-        if (i < json.length() && json.charAt(i) == '}') {
+        if (isCharAt(json, position, '}')) {
             return Collections.unmodifiableMap(result);
         }
-        while (i < json.length()) {
-            i = skipWhitespace(json, i);
-            ParsedString key = readString(json, i);
-            if (key == null) {
+        int[] cursor = {position};
+        while (parseEntry(json, result, cursor)) {
+            int next = skipWhitespace(json, cursor[0]);
+            if (isCharAt(json, next, '}')) {
+                return Collections.unmodifiableMap(result);
+            }
+            if (!isCharAt(json, next, ',')) {
                 return Map.of();
             }
-            i = skipWhitespace(json, key.next());
-            if (i >= json.length() || json.charAt(i) != ':') {
-                return Map.of();
-            }
-            i = skipWhitespace(json, i + 1);
-            ParsedString value = readString(json, i);
-            if (value == null) {
-                return Map.of();
-            }
-            result.put(key.value(), value.value());
-            i = skipWhitespace(json, value.next());
-            if (i < json.length() && json.charAt(i) == ',') {
-                i++;
-                continue;
-            }
-            if (i < json.length() && json.charAt(i) == '}') {
-                break;
-            }
-            return Map.of();
+            cursor[0] = skipWhitespace(json, next + 1);
         }
-        return Collections.unmodifiableMap(result);
+        return Map.of();
+    }
+
+    private static boolean parseEntry(String json, Map<String, String> target, int[] cursor) {
+        int start = skipWhitespace(json, cursor[0]);
+        ParsedString key = readString(json, start);
+        if (key == null) {
+            return false;
+        }
+        int colon = skipWhitespace(json, key.next());
+        if (!isCharAt(json, colon, ':')) {
+            return false;
+        }
+        ParsedString value = readString(json, skipWhitespace(json, colon + 1));
+        if (value == null) {
+            return false;
+        }
+        target.put(key.value(), value.value());
+        cursor[0] = value.next();
+        return true;
+    }
+
+    private static boolean isCharAt(String json, int index, char expected) {
+        return index < json.length() && json.charAt(index) == expected;
     }
 
     private static int skipWhitespace(String json, int start) {
@@ -89,7 +95,7 @@ public final class AuditMetadataJson {
     }
 
     private static ParsedString readString(String json, int start) {
-        if (start >= json.length() || json.charAt(start) != '"') {
+        if (!isCharAt(json, start, '"')) {
             return null;
         }
         StringBuilder value = new StringBuilder();
@@ -100,33 +106,9 @@ public final class AuditMetadataJson {
                 return new ParsedString(value.toString(), i);
             }
             if (c == '\\') {
-                if (i >= json.length()) {
+                i = readEscape(json, value, i);
+                if (i < 0) {
                     return null;
-                }
-                char escape = json.charAt(i++);
-                switch (escape) {
-                    case '"' -> value.append('"');
-                    case '\\' -> value.append('\\');
-                    case '/' -> value.append('/');
-                    case 'b' -> value.append('\b');
-                    case 'f' -> value.append('\f');
-                    case 'n' -> value.append('\n');
-                    case 'r' -> value.append('\r');
-                    case 't' -> value.append('\t');
-                    case 'u' -> {
-                        if (i + 4 > json.length()) {
-                            return null;
-                        }
-                        try {
-                            value.append((char) Integer.parseInt(json.substring(i, i + 4), 16));
-                        } catch (NumberFormatException e) {
-                            return null;
-                        }
-                        i += 4;
-                    }
-                    default -> {
-                        return null;
-                    }
                 }
             } else if (c < 0x20) {
                 return null;
@@ -135,6 +117,42 @@ public final class AuditMetadataJson {
             }
         }
         return null;
+    }
+
+    private static int readEscape(String json, StringBuilder out, int index) {
+        if (index >= json.length()) {
+            return -1;
+        }
+        char escape = json.charAt(index);
+        return switch (escape) {
+            case '"' -> appendAndAdvance(out, '"', index + 1);
+            case '\\' -> appendAndAdvance(out, '\\', index + 1);
+            case '/' -> appendAndAdvance(out, '/', index + 1);
+            case 'b' -> appendAndAdvance(out, '\b', index + 1);
+            case 'f' -> appendAndAdvance(out, '\f', index + 1);
+            case 'n' -> appendAndAdvance(out, '\n', index + 1);
+            case 'r' -> appendAndAdvance(out, '\r', index + 1);
+            case 't' -> appendAndAdvance(out, '\t', index + 1);
+            case 'u' -> readUnicodeEscape(json, out, index + 1);
+            default -> -1;
+        };
+    }
+
+    private static int appendAndAdvance(StringBuilder out, char value, int next) {
+        out.append(value);
+        return next;
+    }
+
+    private static int readUnicodeEscape(String json, StringBuilder out, int index) {
+        if (index + 4 > json.length()) {
+            return -1;
+        }
+        try {
+            out.append((char) Integer.parseInt(json.substring(index, index + 4), 16));
+        } catch (NumberFormatException _) {
+            return -1;
+        }
+        return index + 4;
     }
 
     private static void appendString(StringBuilder sb, String value) {
@@ -149,16 +167,18 @@ public final class AuditMetadataJson {
                 case '\n' -> sb.append("\\n");
                 case '\r' -> sb.append("\\r");
                 case '\t' -> sb.append("\\t");
-                default -> {
-                    if (c < 0x20) {
-                        sb.append(String.format(Locale.ROOT, "\\u%04x", (int) c));
-                    } else {
-                        sb.append(c);
-                    }
-                }
+                default -> appendControlOrChar(sb, c);
             }
         }
         sb.append('"');
+    }
+
+    private static void appendControlOrChar(StringBuilder sb, char c) {
+        if (c < 0x20) {
+            sb.append(String.format(Locale.ROOT, "\\u%04x", (int) c));
+        } else {
+            sb.append(c);
+        }
     }
 
     private record ParsedString(String value, int next) {

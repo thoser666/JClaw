@@ -28,6 +28,7 @@ import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -56,7 +57,7 @@ class AuditServiceTest {
     void disabledAuditDoesNotWrite() {
         AuditService service = service(false, 0);
 
-        service.record(AuditEventTypes.TOOL_CALL, AuditOutcome.ALLOWED, "system", null, "t", Map.of());
+        service.write(AuditEventTypes.TOOL_CALL, AuditOutcome.ALLOWED, "system", null, "t", Map.of());
         service.recordBestEffort(AuditEventTypes.TOOL_CALL, AuditOutcome.BLOCKED, "t", Map.of());
 
         verifyNoInteractions(ledger);
@@ -76,7 +77,7 @@ class AuditServiceTest {
         metadata.put("content", "Nachricht");
         metadata.put("bad key!", "ignoriert");
         metadata.put("nullValue", null);
-        service.record("custom.event", AuditOutcome.BLOCKED, "user TOPSECRET", "session TOPSECRET",
+        service.write("custom.event", AuditOutcome.BLOCKED, "user TOPSECRET", "session TOPSECRET",
                 "ziel TOPSECRET", metadata);
 
         ArgumentCaptor<AuditDraft> captor = ArgumentCaptor.forClass(AuditDraft.class);
@@ -87,8 +88,9 @@ class AuditServiceTest {
         assertThat(draft.actor()).isEqualTo("user [REDACTED]");
         assertThat(draft.sessionId()).isEqualTo("session [REDACTED]");
         assertThat(draft.target()).isEqualTo("ziel [REDACTED]");
-        assertThat(draft.metadata()).containsOnlyKeys("note");
-        assertThat(draft.metadata().get("note")).isEqualTo("Wert mit [REDACTED] Ende");
+        assertThat(draft.metadata())
+                .containsOnlyKeys("note")
+                .containsEntry("note", "Wert mit [REDACTED] Ende");
         assertThat(draft.toString()).doesNotContain("TOPSECRET");
         assertThat(draft.timestamp().getNano() % 1000).isZero();
     }
@@ -98,7 +100,7 @@ class AuditServiceTest {
         AuditService service = service(true, 0);
         when(ledger.append(any())).thenAnswer(invocation -> event(1, "a".repeat(64)));
 
-        service.record("e".repeat(150), null, "a".repeat(400), "s".repeat(400), "t".repeat(700),
+        service.write("e".repeat(150), null, "a".repeat(400), "s".repeat(400), "t".repeat(700),
                 Map.of("note", "x".repeat(300)));
 
         ArgumentCaptor<AuditDraft> captor = ArgumentCaptor.forClass(AuditDraft.class);
@@ -117,7 +119,7 @@ class AuditServiceTest {
         AuditService service = service(true, 0);
         when(ledger.append(any())).thenAnswer(invocation -> event(1, "a".repeat(64)));
 
-        service.record(AuditEventTypes.TOOL_CALL, AuditOutcome.ALLOWED, "  ", null, "t", null);
+        service.write(AuditEventTypes.TOOL_CALL, AuditOutcome.ALLOWED, "  ", null, "t", null);
 
         ArgumentCaptor<AuditDraft> captor = ArgumentCaptor.forClass(AuditDraft.class);
         verify(ledger).append(captor.capture());
@@ -132,7 +134,7 @@ class AuditServiceTest {
     void blankEventTypeIsRejectedAsWriteFailure() {
         AuditService service = service(true, 0);
 
-        assertThatThrownBy(() -> service.record(" ", AuditOutcome.ALLOWED, "t", Map.of()))
+        assertThatThrownBy(() -> service.write(" ", AuditOutcome.ALLOWED, "t", Map.of()))
                 .isInstanceOf(AuditWriteException.class);
         verifyNoInteractions(ledger);
     }
@@ -142,7 +144,7 @@ class AuditServiceTest {
         AuditService service = service(true, 0);
         when(ledger.append(any())).thenThrow(new IllegalStateException("db kaputt"));
 
-        assertThatThrownBy(() -> service.record(AuditEventTypes.TOOL_CALL, AuditOutcome.ALLOWED,
+        assertThatThrownBy(() -> service.write(AuditEventTypes.TOOL_CALL, AuditOutcome.ALLOWED,
                 "system", null, "t", Map.of()))
                 .isInstanceOf(AuditWriteException.class)
                 .hasMessageContaining("db kaputt");
@@ -156,7 +158,7 @@ class AuditServiceTest {
         service.recordBestEffort(AuditEventTypes.TOOL_CALL, AuditOutcome.ALLOWED, "t", Map.of());
         service.recordBestEffort(AuditEventTypes.TOOL_CALL, AuditOutcome.ALLOWED, "system", null, "t", Map.of());
 
-        verify(ledger, org.mockito.Mockito.times(2)).append(any());
+        verify(ledger, times(2)).append(any());
     }
 
     @Test
@@ -206,10 +208,10 @@ class AuditServiceTest {
         when(ledger.append(any())).thenAnswer(invocation -> event(1, "1".repeat(64)));
         when(ledger.findExpired(any(), anyInt())).thenReturn(List.of());
 
-        service.record(AuditEventTypes.TOOL_CALL, AuditOutcome.ALLOWED, "t", Map.of());
-        service.record(AuditEventTypes.TOOL_CALL, AuditOutcome.ALLOWED, "t", Map.of());
+        service.write(AuditEventTypes.TOOL_CALL, AuditOutcome.ALLOWED, "t", Map.of());
+        service.write(AuditEventTypes.TOOL_CALL, AuditOutcome.ALLOWED, "t", Map.of());
 
-        verify(ledger, org.mockito.Mockito.times(1)).findExpired(any(), anyInt());
+        verify(ledger, times(1)).findExpired(any(), anyInt());
     }
 
     @Test

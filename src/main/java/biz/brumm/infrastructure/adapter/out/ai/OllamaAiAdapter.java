@@ -106,6 +106,7 @@ public class OllamaAiAdapter implements AiProviderPort {
     }
 
     @org.springframework.beans.factory.annotation.Autowired
+    @SuppressWarnings({"deprecation", "java:S1874"})
     public OllamaAiAdapter(ChatModel chatModel, ToolCallingManager toolCallingManager, List<AgentTool> tools,
                            ObjectProvider<McpToolRegistry> mcpToolRegistry, ChatMemory chatMemory,
                            ToolPolicy toolPolicy, ObjectProvider<HookCallback> hookCallbackProvider,

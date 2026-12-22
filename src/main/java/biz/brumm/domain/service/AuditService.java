@@ -82,8 +82,8 @@ public class AuditService {
      * Schreibt ein Audit-Ereignis. Bei deaktiviertem Ledger ein No-op. Schlaegt das Speichern
      * fehl, wird der Fehler geloggt und {@link AuditWriteException} geworfen.
      */
-    public void record(String eventType, AuditOutcome outcome, String actor, String sessionId,
-                       String target, Map<String, String> metadata) {
+    public void write(String eventType, AuditOutcome outcome, String actor, String sessionId,
+                      String target, Map<String, String> metadata) {
         if (!properties.enabled()) {
             return;
         }
@@ -97,13 +97,13 @@ public class AuditService {
     }
 
     /** Kurzform mit Akteur {@code system} und ohne Session-Bezug. */
-    public void record(String eventType, AuditOutcome outcome, String target, Map<String, String> metadata) {
-        record(eventType, outcome, SYSTEM_ACTOR, null, target, metadata);
+    public void write(String eventType, AuditOutcome outcome, String target, Map<String, String> metadata) {
+        write(eventType, outcome, SYSTEM_ACTOR, null, target, metadata);
     }
 
     /** Kurzform ohne Metadaten. */
-    public void record(String eventType, AuditOutcome outcome, String actor, String sessionId, String target) {
-        record(eventType, outcome, actor, sessionId, target, Map.of());
+    public void write(String eventType, AuditOutcome outcome, String actor, String sessionId, String target) {
+        write(eventType, outcome, actor, sessionId, target, Map.of());
     }
 
     /**
@@ -116,8 +116,8 @@ public class AuditService {
             return;
         }
         try {
-            record(eventType, outcome, actor, sessionId, target, metadata);
-        } catch (AuditWriteException e) {
+            write(eventType, outcome, actor, sessionId, target, metadata);
+        } catch (AuditWriteException _) {
             log.debug("Audit-Ereignis '{}' nicht gespeichert; Ablauf laeuft ohne Audit weiter.", eventType);
         }
     }
@@ -202,19 +202,19 @@ public class AuditService {
         }
         Map<String, String> clean = new TreeMap<>();
         for (Map.Entry<String, String> entry : metadata.entrySet()) {
-            String key = entry.getKey();
-            String value = entry.getValue();
-            if (key == null || value == null) {
-                continue;
+            if (entry.getKey() != null && entry.getValue() != null) {
+                putSanitizedMetadata(clean, entry.getKey(), entry.getValue());
             }
-            String trimmedKey = key.trim();
-            if (!METADATA_KEY.matcher(trimmedKey).matches()
-                    || FORBIDDEN_METADATA_KEYS.contains(trimmedKey.toLowerCase(Locale.ROOT))) {
-                continue;
-            }
-            clean.put(trimmedKey, truncate(redact(value), MAX_METADATA_VALUE_LENGTH));
         }
         return clean;
+    }
+
+    private void putSanitizedMetadata(Map<String, String> target, String key, String value) {
+        String trimmedKey = key.trim();
+        if (METADATA_KEY.matcher(trimmedKey).matches()
+                && !FORBIDDEN_METADATA_KEYS.contains(trimmedKey.toLowerCase(Locale.ROOT))) {
+            target.put(trimmedKey, truncate(redact(value), MAX_METADATA_VALUE_LENGTH));
+        }
     }
 
     private String redact(String value) {
