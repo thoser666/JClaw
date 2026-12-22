@@ -39,6 +39,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
@@ -120,8 +121,7 @@ public class OpenAiCompatibleAiAdapter implements AiProviderPort {
                         .map(t -> (Message) new UserMessage(t)).toList();
             }
             for (Message m : history) {
-                String text = m.getText();
-                messages.add(Map.of("role", roleOf(m), "content", text == null ? "" : text));
+                messages.add(Map.of("role", roleOf(m), "content", Objects.requireNonNullElse(m.getText(), "")));
             }
         }
         messages.add(Map.of("role", "user", "content", command.prompt()));

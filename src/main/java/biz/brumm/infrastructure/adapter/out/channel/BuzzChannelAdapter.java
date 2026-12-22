@@ -448,7 +448,7 @@ public class BuzzChannelAdapter implements ChannelAdapter {
         void close() throws Exception;
     }
 
-    // Die Session wird an den zurückgegebenen SessionHandle übergeben und in dessen close() geschlossen.
+    // Session gehoert dem zurueckgegebenen Handle und wird in dessen close() geschlossen.
     @SuppressWarnings("resource")
     private static SessionHandle connectSocket(String webSocketUrl, SocketMessageHandler handler)
             throws Exception {

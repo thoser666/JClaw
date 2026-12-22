@@ -17,6 +17,7 @@ import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 import java.util.stream.Collectors;
 
 /**
@@ -104,10 +105,14 @@ public class LlmCompactionService implements CompactionService {
                     new UserMessage(conversationText)
             );
             ChatResponse response = chatModel.call(new Prompt(summaryPrompt));
-            Generation generation = response.getResult();
-            AssistantMessage output = generation == null ? null : generation.getOutput();
-            String summary = output == null ? null : output.getText();
-            if (summary == null || summary.isBlank()) {
+            String summary = response.getResults().stream()
+                    .findFirst()
+                    .map(Generation::getOutput)
+                    .filter(Objects::nonNull)
+                    .map(AssistantMessage::getText)
+                    .map(text -> Objects.requireNonNullElse(text, ""))
+                    .orElse("");
+            if (summary.isBlank()) {
                 log.warn("Compaction-Zusammenfassung fehlgeschlagen: leere Antwort.");
                 return "Zusammenfassung nicht verfügbar.";
             }

@@ -42,6 +42,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
@@ -126,10 +127,9 @@ public class OllamaAiAdapter implements AiProviderPort {
                 : 0;
 
         // before_model_resolve (OpenClaw): beobachtet vor der Modell-/Provider-Auswahl.
-        String configuredModel = chatModel.getOptions().getModel();
         dispatchPluginHook("before_model_resolve", Map.<String, Object>of(
                 "sessionId", command.contextId() == null ? "" : command.contextId(),
-                "model", configuredModel != null ? configuredModel : "unknown",
+                "model", Objects.requireNonNullElse(chatModel.getOptions().getModel(), "unknown"),
                 "provider", "ollama"));
 
         List<Message> messages = new ArrayList<>();
@@ -184,10 +184,8 @@ public class OllamaAiAdapter implements AiProviderPort {
             if (callUsage.promptTokens() > 0) {
                 lastPromptTokens = callUsage.promptTokens();
             }
-            AssistantMessage assistantMessage = response.getResult().getOutput();
-            if (assistantMessage == null) {
-                throw new IllegalStateException("Ollama-Antwort enthält keine AssistantMessage.");
-            }
+            AssistantMessage assistantMessage = Objects.requireNonNull(
+                    response.getResult().getOutput(), "Ollama-Antwort enthält keine AssistantMessage.");
 
             if (!assistantMessage.hasToolCalls()) {
                 log.info("Agent abgeschlossen nach {} Iteration(en) und {} Tool-Aufruf(en).",
@@ -223,7 +221,7 @@ public class OllamaAiAdapter implements AiProviderPort {
             List<AssistantMessage.ToolCall> toolCalls = assistantMessage.getToolCalls();
             List<String> unavailableTools = toolCalls.stream()
                     .map(AssistantMessage.ToolCall::name)
-                    .filter(name -> !availableToolNames.contains(name))
+                    .filter(name -> availableToolNames.stream().noneMatch(toolName -> toolName.equals(name)))
                     .distinct()
                     .toList();
 

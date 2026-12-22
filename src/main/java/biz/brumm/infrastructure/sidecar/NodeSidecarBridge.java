@@ -322,12 +322,8 @@ public class NodeSidecarBridge implements Closeable {
         pending.put(id, future);
         try {
             synchronized (stdinLock) {
-                BufferedWriter writer = stdin;
-                if (writer == null) {
-                    throw new IOException("Sidecar-Stdin ist nicht verfügbar.");
-                }
-                writer.write(codec.encode(JsonRpcMessage.request(id, method, params)));
-                writer.flush();
+                stdin.write(codec.encode(JsonRpcMessage.request(id, method, params)));
+                stdin.flush();
             }
         } catch (IOException e) {
             pending.remove(id);

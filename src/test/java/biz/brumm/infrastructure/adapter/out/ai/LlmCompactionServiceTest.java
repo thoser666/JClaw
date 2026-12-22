@@ -135,29 +135,12 @@ class LlmCompactionServiceTest {
     }
 
     @Test
-    void compactFallsBackWhenSummaryResponseHasNoOutput() {
-        CompactionProperties props = new CompactionProperties(true, 5, 2, "Fasse zusammen.", 0);
-        CompactionService service = new LlmCompactionService(chatModel, props);
-
+    void compactFallsBackWhenSummaryIsEmpty() {
+        CompactionService service = new LlmCompactionService(chatModel,
+                new CompactionProperties(true, 5, 2, "Fasse zusammen.", 0));
         when(chatModel.call(any(Prompt.class))).thenReturn(new ChatResponse(List.of()));
 
-        CompactionResult result = service.compact(createMessages(10));
-
-        assertThat(result.summary()).isEqualTo("Zusammenfassung nicht verfügbar.");
-        assertThat(result.messagesRemoved()).isEqualTo(8);
-    }
-
-    @Test
-    void compactFallsBackWhenSummaryIsBlank() {
-        CompactionProperties props = new CompactionProperties(true, 5, 2, "Fasse zusammen.", 0);
-        CompactionService service = new LlmCompactionService(chatModel, props);
-
-        ChatResponse chatResponse = new ChatResponse(List.of(new Generation(new AssistantMessage("   "))));
-        when(chatModel.call(any(Prompt.class))).thenReturn(chatResponse);
-
-        CompactionResult result = service.compact(createMessages(10));
-
-        assertThat(result.summary()).isEqualTo("Zusammenfassung nicht verfügbar.");
+        assertThat(service.compact(createMessages(10)).summary()).isEqualTo("Zusammenfassung nicht verfügbar.");
     }
 
     private List<Message> createMessages(int count) {

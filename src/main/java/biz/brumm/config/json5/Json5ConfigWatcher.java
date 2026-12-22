@@ -117,9 +117,8 @@ public class Json5ConfigWatcher implements AutoCloseable {
         running.set(false);
         executor.shutdownNow();
         try {
-            if (!executor.awaitTermination(2, TimeUnit.SECONDS)) {
-                log.warn("JSON5-Konfigurationsüberwachung wurde nicht innerhalb von 2 s beendet.");
-            }
+            boolean terminated = executor.awaitTermination(2, TimeUnit.SECONDS);
+            log.debug("JSON5-Konfigurationsüberwachung: awaitTermination={}.", terminated);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }

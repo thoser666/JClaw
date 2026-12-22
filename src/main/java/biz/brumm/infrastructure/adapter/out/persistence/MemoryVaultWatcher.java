@@ -125,9 +125,8 @@ public class MemoryVaultWatcher implements AutoCloseable {
         running.set(false);
         executor.shutdownNow();
         try {
-            if (!executor.awaitTermination(2, TimeUnit.SECONDS)) {
-                log.warn("Memory-Vault-Überwachung wurde nicht innerhalb von 2 s beendet.");
-            }
+            boolean terminated = executor.awaitTermination(2, TimeUnit.SECONDS);
+            log.debug("Memory-Vault-Überwachung: awaitTermination={}.", terminated);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }

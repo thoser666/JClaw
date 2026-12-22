@@ -71,10 +71,8 @@ public class ApplyPatchTool implements AgentTool {
             if (line.startsWith("*** ")) {
                 if (line.equals(END)) {
                     index++;
-                    if (index < lines.size() && lines.get(index).isBlank()) {
-                        do {
-                            index++;
-                        } while (index < lines.size() && lines.get(index).isBlank());
+                    while (index < lines.size() && lines.get(index).isBlank()) {
+                        index++;
                     }
                     if (index < lines.size()) {
                         throw new IllegalArgumentException("Unerwarteter Inhalt nach '" + END + "'.");
