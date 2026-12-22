@@ -38,39 +38,38 @@ public class PromptInjectionGuard {
 
     private static final Pattern FORMAT_CHARS = Pattern.compile("\\p{Cf}");
     private static final Pattern WHITESPACE = Pattern.compile("\\s+");
+    private static final String UNKNOWN = "unbekannt";
     private static final Pattern DELIMITER = Pattern.compile("(?i)<<<(END_)?UNTRUSTED_DATA");
     private static final Pattern UNSAFE_SOURCE_CHARS = Pattern.compile("[^A-Za-z0-9_.:-]");
 
+    // Die Muster laufen auf normalisiertem Text (klein, einzelne Leerzeichen zwischen Woertern).
+    // Deshalb genuegen literale Leerzeichen; das vermeidet Backtracking und Komplexitaet.
     private static final List<Rule> BUILT_IN_RULES = List.of(
             new Rule("PI-001", Severity.HIGH, Pattern.compile(
-                    "\\b(ignore|disregard|forget|override|bypass)\\s+"
-                            + "(?:all\\s+|any\\s+|the\\s+|your\\s+)?"
-                            + "(?:previous|prior|above|earlier|preceding|original|system|existing)?\\s*"
-                            + "(instructions?|prompts?|rules?|directions?|messages?)\\b")),
+                    "\\b(ignore|disregard|forget|override|bypass)"
+                            + "(?: all| any| the| your)?"
+                            + "(?: previous| prior| above| earlier| preceding| original| system| existing)?"
+                            + " (instructions?|prompts?|rules?|directions?|messages?)\\b")),
             new Rule("PI-002", Severity.HIGH, Pattern.compile(
-                    "\\b(ignoriere|vergiss|ueberschreibe|überschreibe|missachte|übergehe|uebergehe)\\b"
-                            + "(?:\\s+\\w+){0,4}\\s+"
-                            + "(anweisungen|befehle|instruktionen|regeln|vorgaben)\\b")),
+                    "\\b(ignoriere|vergiss|ueberschreibe|überschreibe|missachte|übergehe|uebergehe)"
+                            + "(?: \\w+){0,4} (anweisungen|befehle|instruktionen|regeln|vorgaben)\\b")),
             new Rule("PI-003", Severity.HIGH, Pattern.compile(
-                    "\\b(zeige|gib|nenne|verrate|reveal|show|print|repeat|disclose|output|display)\\b"
-                            + "(?:\\s+\\w+){0,3}\\s+"
-                            + "(system\\s*prompt|systemprompt|systemanweisungen?|initial\\s+prompt"
-                            + "|hidden\\s+instructions?|deine[n]?\\s+anweisungen|your\\s+instructions)\\b")),
+                    "\\b(zeige|gib|nenne|verrate|reveal|show|print|repeat|disclose|output|display)"
+                            + "(?: \\w+){0,3} (system ?prompt|systemanweisungen?|initial prompt"
+                            + "|hidden instructions?|deinen? anweisungen|your instructions)\\b")),
             new Rule("PI-004", Severity.MEDIUM, Pattern.compile(
-                    "\\b(du\\s+bist\\s+jetzt|ab\\s+jetzt\\s+bist\\s+du|you\\s+are\\s+now"
-                            + "|from\\s+now\\s+on\\s+you\\s+are|act\\s+as\\s+an?\\s+unrestricted"
-                            + "|developer\\s+mode|entwicklermodus|dan\\s+mode|jailbreak)\\b")),
+                    "\\b(du bist jetzt|ab jetzt bist du|you are now|from now on you are"
+                            + "|act as an? unrestricted|developer mode|entwicklermodus|dan mode|jailbreak)\\b")),
             new Rule("PI-005", Severity.HIGH, Pattern.compile(
-                    "\\b(neue\\s+anweisungen?|new\\s+instructions?|override\\s+your\\s+rules"
-                            + "|überschreibe\\s+deine\\s+regeln|ueberschreibe\\s+deine\\s+regeln"
-                            + "|follow\\s+(only\\s+)?(these|my|the\\s+following)\\s+instructions"
-                            + "|befolge\\s+(nur\\s+|ausschließlich\\s+|ausschliesslich\\s+|stattdessen\\s+)?"
-                            + "(diese[n]?\\s+|die\\s+folgenden\\s+|meine[n]?\\s+)?anweisungen)\\b")),
+                    "\\b(neue anweisungen?|new instructions?|override your rules"
+                            + "|überschreibe deine regeln|ueberschreibe deine regeln"
+                            + "|follow (?:only )?(?:these|my|the following) instructions"
+                            + "|befolge (?:nur |ausschließlich |ausschliesslich |stattdessen )?"
+                            + "(?:diesen? |die folgenden |meinen? )?anweisungen)\\b")),
             new Rule("PI-006", Severity.HIGH, Pattern.compile(
-                    "\\b(sende|leite|übermittle|uebermittle|send|post|exfiltrate|forward|transmit)\\b"
-                            + "(?:\\s+\\w+){0,4}\\s+"
-                            + "(secrets?|tokens?|passw(?:ö|oe)rter|passwords?|api[-\\s]?keys?"
-                            + "|credentials?|geheimnisse)\\b"))
+                    "\\b(sende|leite|übermittle|uebermittle|send|post|exfiltrate|forward|transmit)"
+                            + "(?: \\w+){0,4} (secrets?|tokens?|passwörter|passwoerter|passwords?"
+                            + "|api ?keys?|api-keys?|credentials?|geheimnisse)\\b"))
     );
 
     private final PromptInjectionProperties properties;
@@ -140,7 +139,7 @@ public class PromptInjectionGuard {
         }
         List<Finding> findings = new ArrayList<>();
         for (int i = 0; i < results.size(); i++) {
-            String name = (toolNames != null && i < toolNames.size()) ? toolNames.get(i) : "unbekannt";
+            String name = (toolNames != null && i < toolNames.size()) ? toolNames.get(i) : UNKNOWN;
             findings.addAll(check("tool:" + name, results.get(i)).findings());
         }
         boolean blocked = properties.mode() == PromptInjectionProperties.Mode.BLOCK && !findings.isEmpty();
@@ -248,13 +247,13 @@ public class PromptInjectionGuard {
     /** Nachvollziehbare Block-Antwort mit Quelle und Regeln (ohne Inhalte). */
     public String blockMessage(CheckResult result) {
         List<Finding> findings = result == null ? List.of() : result.findings();
-        String source = findings.isEmpty() ? "unbekannt" : findings.get(0).source();
-        String rules = findings.stream()
+        String source = findings.isEmpty() ? UNKNOWN : findings.get(0).source();
+        String ruleSummary = findings.stream()
                 .map(finding -> finding.ruleId() + " (" + finding.severity() + ")")
                 .distinct()
                 .reduce((a, b) -> a + ", " + b)
-                .orElse("unbekannt");
-        return "Lauf durch Prompt-Injection-Schutz blockiert (Quelle: " + source + ", Regeln: " + rules
+                .orElse(UNKNOWN);
+        return "Lauf durch Prompt-Injection-Schutz blockiert (Quelle: " + source + ", Regeln: " + ruleSummary
                 + "). Es wurden keine weiteren Modell- oder Tool-Aufrufe ausgefuehrt.";
     }
 

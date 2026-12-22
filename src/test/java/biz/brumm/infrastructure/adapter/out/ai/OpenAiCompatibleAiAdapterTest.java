@@ -104,7 +104,7 @@ class OpenAiCompatibleAiAdapterTest {
     }
 
     @Test
-    void promptInjectionBlocksRunBeforeAnyRequest() throws Exception {
+    void promptInjectionBlocksRunBeforeAnyRequest() {
         AtomicInteger requests = new AtomicInteger();
         HttpServer server = startServer(requests, 200, ANSWER_BODY);
 
@@ -119,7 +119,7 @@ class OpenAiCompatibleAiAdapterTest {
     }
 
     @Test
-    void toolResultInjectionBlocksNextModelCallInBlockMode() throws Exception {
+    void toolResultInjectionBlocksNextModelCallInBlockMode() {
         AtomicInteger requests = new AtomicInteger();
         HttpServer server = startServer(requests, 200, TOOL_CALL_BODY, 200, ANSWER_BODY);
 
@@ -138,7 +138,7 @@ class OpenAiCompatibleAiAdapterTest {
     }
 
     @Test
-    void warnModeWrapsToolResultAndAddsSystemPromptGuidance() throws Exception {
+    void warnModeWrapsToolResultAndAddsSystemPromptGuidance() {
         AtomicInteger requests = new AtomicInteger();
         List<String> bodies = new ArrayList<>();
         HttpServer server = startServer(requests, bodies, 200, TOOL_CALL_BODY, 200, ANSWER_BODY);
@@ -156,7 +156,7 @@ class OpenAiCompatibleAiAdapterTest {
     }
 
     @Test
-    void disabledPromptInjectionGuardKeepsBehaviorUnchanged() throws Exception {
+    void disabledPromptInjectionGuardKeepsBehaviorUnchanged() {
         AtomicInteger requests = new AtomicInteger();
         List<String> bodies = new ArrayList<>();
         HttpServer server = startServer(requests, bodies, 200, ANSWER_BODY);
