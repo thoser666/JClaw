@@ -51,8 +51,20 @@ public class MarkdownMemoryVault implements MemoryVaultStore {
     @Override
     public void store(MemoryDocument document) {
         try {
-            Files.createDirectories(vaultDir);
-            Path file = vaultDir.resolve(slugify(document.conversationId()) + ".md");
+            Path base = vaultDir.toAbsolutePath().normalize();
+            Files.createDirectories(base);
+            Path realBase = base.toRealPath();
+            Path file = realBase.resolve(slugify(document.conversationId()) + ".md").normalize();
+            if (!file.startsWith(realBase) || file.equals(realBase)) {
+                throw new IOException("Ungültiger Memory-Dateiname für '" + document.conversationId() + "'.");
+            }
+            if (Files.exists(file)) {
+                Path realFile = file.toRealPath();
+                if (!realFile.startsWith(realBase) || realFile.equals(realBase)) {
+                    throw new IOException("Memory-Datei liegt außerhalb des Vaults: " + file);
+                }
+                file = realFile;
+            }
             Files.writeString(file, render(document), StandardCharsets.UTF_8);
             log.info("Memory-Vault: {} nach {} materialisiert.", document.conversationId(), file);
         } catch (IOException e) {
@@ -208,9 +220,21 @@ public class MarkdownMemoryVault implements MemoryVaultStore {
         if (value == null || value.isBlank()) {
             return "memory";
         }
-        String slug = value.toLowerCase(Locale.ROOT)
-                .replaceAll("[^a-z0-9]+", "-")
-                .replaceAll("^-+|-+$", "");
-        return slug.isBlank() ? "memory" : slug;
+        String lower = value.toLowerCase(Locale.ROOT);
+        StringBuilder slug = new StringBuilder(lower.length());
+        boolean separator = false;
+        for (int i = 0; i < lower.length(); i++) {
+            char c = lower.charAt(i);
+            if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) {
+                if (separator && !slug.isEmpty()) {
+                    slug.append('-');
+                }
+                slug.append(c);
+                separator = false;
+            } else {
+                separator = true;
+            }
+        }
+        return slug.isEmpty() ? "memory" : slug.toString();
     }
 }

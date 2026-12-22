@@ -6,6 +6,7 @@ import org.springframework.stereotype.Service;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
@@ -110,23 +111,26 @@ public class BackupService {
      * Prüft, ob ein Archiv intakt ist (alle Entries lesbar).
      */
     public boolean verifyBackup(Path archive) {
-        if (archive == null || !Files.exists(archive)) {
+        if (archive == null) {
             return false;
         }
-        try (ZipFile zf = new ZipFile(archive.toFile())) {
-            var entries = zf.entries();
-            while (entries.hasMoreElements()) {
-                var e = entries.nextElement();
-                if (e.isDirectory()) continue;
-                // Entry-Daten lesen, um Korruption zu erkennen
-                try (var is = zf.getInputStream(e)) {
-                    byte[] buf = new byte[4096];
-                    while (is.read(buf) != -1) {
-                        // konsumieren
+        try {
+            Path canonicalArchive = resolveArchive(archive);
+            try (ZipFile zf = new ZipFile(canonicalArchive.toFile())) {
+                var entries = zf.entries();
+                while (entries.hasMoreElements()) {
+                    var e = entries.nextElement();
+                    if (e.isDirectory()) continue;
+                    // Entry-Daten lesen, um Korruption zu erkennen
+                    try (var is = zf.getInputStream(e)) {
+                        byte[] buf = new byte[4096];
+                        while (is.read(buf) != -1) {
+                            // konsumieren
+                        }
                     }
                 }
+                return true;
             }
-            return true;
         } catch (Exception e) {
             return false;
         }
@@ -136,28 +140,90 @@ public class BackupService {
      * Stellt ein Archiv in das Zielverzeichnis wieder her (überschreibt vorhandene Dateien).
      */
     public void restoreBackup(Path archive, Path targetDir) throws IOException {
-        if (!Files.exists(archive)) {
-            throw new IOException("Backup-Archiv nicht gefunden: " + archive);
-        }
-        Files.createDirectories(targetDir);
-        try (ZipFile zf = new ZipFile(archive.toFile())) {
+        Path canonicalArchive = resolveArchive(archive);
+        Path canonicalTarget = resolveRestoreTarget(targetDir);
+        try (ZipFile zf = new ZipFile(canonicalArchive.toFile())) {
             var entries = zf.entries();
             while (entries.hasMoreElements()) {
                 ZipEntry entry = entries.nextElement();
-                Path target = targetDir.resolve(entry.getName()).normalize();
-                if (!target.startsWith(targetDir.normalize())) {
+                Path target = canonicalTarget.resolve(entry.getName()).normalize();
+                if (!target.startsWith(canonicalTarget) || target.equals(canonicalTarget)) {
+                    throw new IOException("Ungültiger Entry-Pfad: " + entry.getName());
+                }
+                Path parent = target.getParent();
+                if (parent == null) {
+                    throw new IOException("Ungültiger Entry-Pfad: " + entry.getName());
+                }
+                Files.createDirectories(parent);
+                Path realParent = parent.toRealPath();
+                if (!realParent.startsWith(canonicalTarget)) {
+                    throw new IOException("Ungültiger Entry-Pfad: " + entry.getName());
+                }
+                Path realTarget = realParent.resolve(target.getFileName()).normalize();
+                if (!realTarget.startsWith(canonicalTarget) || realTarget.equals(canonicalTarget)) {
                     throw new IOException("Ungültiger Entry-Pfad: " + entry.getName());
                 }
                 if (entry.isDirectory()) {
-                    Files.createDirectories(target);
+                    Files.createDirectories(realTarget);
                 } else {
-                    Files.createDirectories(target.getParent());
                     try (var is = zf.getInputStream(entry)) {
-                        Files.copy(is, target, StandardCopyOption.REPLACE_EXISTING);
+                        Files.copy(is, realTarget, StandardCopyOption.REPLACE_EXISTING);
                     }
                 }
             }
         }
+    }
+
+    private Path resolveArchive(Path archive) throws IOException {
+        if (archive == null) {
+            throw new IOException("Backup-Archiv fehlt.");
+        }
+        Path base = backupDir.toAbsolutePath().normalize();
+        Files.createDirectories(base);
+        Path candidate = (archive.isAbsolute() ? archive : base.resolve(archive)).normalize();
+        if (!candidate.startsWith(base) || candidate.equals(base)) {
+            throw new IOException("Backup-Archiv liegt außerhalb des Backup-Verzeichnisses: " + archive);
+        }
+        if (!Files.exists(candidate)) {
+            throw new NoSuchFileException(archive.toString());
+        }
+        Path realBase = base.toRealPath();
+        Path realArchive = candidate.toRealPath();
+        if (!realArchive.startsWith(realBase) || realArchive.equals(realBase)) {
+            throw new IOException("Backup-Archiv liegt außerhalb des Backup-Verzeichnisses: " + archive);
+        }
+        return realArchive;
+    }
+
+    private Path resolveRestoreTarget(Path targetDir) throws IOException {
+        if (targetDir == null) {
+            throw new IOException("Restore-Ziel fehlt.");
+        }
+        Path base = sourceDir.toAbsolutePath().normalize();
+        Files.createDirectories(base);
+        Path candidate = (targetDir.isAbsolute() ? targetDir : base.resolve(targetDir)).normalize();
+        if (!candidate.startsWith(base)) {
+            throw new IOException("Restore-Ziel liegt außerhalb des Quellverzeichnisses: " + targetDir);
+        }
+        Path existing = candidate;
+        while (!existing.equals(base) && !Files.exists(existing)) {
+            existing = existing.getParent();
+        }
+        Path realBase = base.toRealPath();
+        Path realExisting = existing.toRealPath();
+        if (!realExisting.startsWith(realBase)) {
+            throw new IOException("Restore-Ziel liegt außerhalb des Quellverzeichnisses: " + targetDir);
+        }
+        Path canonicalTarget = realExisting.resolve(existing.relativize(candidate)).normalize();
+        if (!canonicalTarget.startsWith(realBase)) {
+            throw new IOException("Restore-Ziel liegt außerhalb des Quellverzeichnisses: " + targetDir);
+        }
+        Files.createDirectories(canonicalTarget);
+        Path realTarget = canonicalTarget.toRealPath();
+        if (!realTarget.startsWith(realBase)) {
+            throw new IOException("Restore-Ziel liegt außerhalb des Quellverzeichnisses: " + targetDir);
+        }
+        return realTarget;
     }
 
     public record BackupInfo(String name, Path path, long size, Instant createdAt) {

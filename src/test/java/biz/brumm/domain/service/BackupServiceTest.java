@@ -51,7 +51,7 @@ class BackupServiceTest {
         BackupService service = new BackupService(sourceDir, backupDir);
         Path archive = service.createBackup();
 
-        Path target = backupDir.resolve("restored");
+        Path target = sourceDir.resolve("restored");
         service.restoreBackup(archive, target);
 
         assertThat(Files.readString(target.resolve("a.txt"))).isEqualTo("hello");
@@ -68,6 +68,40 @@ class BackupServiceTest {
         }
         BackupService service = new BackupService(sourceDir, backupDir);
         org.junit.jupiter.api.Assertions.assertThrows(IOException.class,
-                () -> service.restoreBackup(evil, backupDir.resolve("target")));
+                () -> service.restoreBackup(evil, sourceDir.resolve("target")));
+    }
+
+    @Test
+    void verifyBackupRejectsArchiveOutsideBackupDir() throws Exception {
+        Files.writeString(sourceDir.resolve("a.txt"), "hello");
+        BackupService service = new BackupService(sourceDir, backupDir);
+        Path archive = service.createBackup();
+        Path outside = sourceDir.resolve("fremd.zip");
+        Files.copy(archive, outside);
+
+        assertThat(service.verifyBackup(outside)).isFalse();
+        assertThat(service.verifyBackup(archive)).isTrue();
+    }
+
+    @Test
+    void restoreBackupRejectsArchiveOutsideBackupDir() throws Exception {
+        Files.writeString(sourceDir.resolve("a.txt"), "hello");
+        BackupService service = new BackupService(sourceDir, backupDir);
+        Path archive = service.createBackup();
+        Path outside = sourceDir.resolve("fremd.zip");
+        Files.copy(archive, outside);
+
+        org.junit.jupiter.api.Assertions.assertThrows(IOException.class,
+                () -> service.restoreBackup(outside, sourceDir.resolve("target")));
+    }
+
+    @Test
+    void restoreBackupRejectsTargetOutsideSourceDir() throws Exception {
+        Files.writeString(sourceDir.resolve("a.txt"), "hello");
+        BackupService service = new BackupService(sourceDir, backupDir);
+        Path archive = service.createBackup();
+
+        org.junit.jupiter.api.Assertions.assertThrows(IOException.class,
+                () -> service.restoreBackup(archive, backupDir.resolve("restored")));
     }
 }

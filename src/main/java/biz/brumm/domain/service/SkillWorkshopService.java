@@ -162,9 +162,25 @@ public class SkillWorkshopService {
     }
 
     static String slug(String name) {
-        String slug = name.trim().toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9]+", "-")
-                .replaceAll("^-+|-+$", "");
-        return slug.isEmpty() ? SLUG_FALLBACK : slug;
+        if (name == null || name.isBlank()) {
+            return SLUG_FALLBACK;
+        }
+        String lower = name.toLowerCase(Locale.ROOT);
+        StringBuilder slug = new StringBuilder(lower.length());
+        boolean separator = false;
+        for (int i = 0; i < lower.length(); i++) {
+            char c = lower.charAt(i);
+            if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) {
+                if (separator && !slug.isEmpty()) {
+                    slug.append('-');
+                }
+                slug.append(c);
+                separator = false;
+            } else {
+                separator = true;
+            }
+        }
+        return slug.isEmpty() ? SLUG_FALLBACK : slug.toString();
     }
 
     private SkillProposal requireProposal(String proposalId) {

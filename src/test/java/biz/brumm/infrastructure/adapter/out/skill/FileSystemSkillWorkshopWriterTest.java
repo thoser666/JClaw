@@ -12,6 +12,7 @@ import java.nio.file.Path;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class FileSystemSkillWorkshopWriterTest {
 
@@ -63,6 +64,19 @@ class FileSystemSkillWorkshopWriterTest {
     @Test
     void contentHashIsEmptyForMissingSkill() {
         assertThat(writer().contentHash("nicht-da")).isEmpty();
+    }
+
+    @Test
+    void rejectsSkillNamesWithPathTraversal() {
+        FileSystemSkillWorkshopWriter writer = writer();
+
+        assertThatThrownBy(() -> writer.write(new Skill("../evil", "A", "Body", null)))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> writer.exists("../evil"))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> writer.contentHash("../evil"))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThat(tempDir.resolve("evil")).doesNotExist();
     }
 
     @Test
