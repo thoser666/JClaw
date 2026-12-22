@@ -66,8 +66,7 @@ public class SpawnAgentTool implements AgentTool {
                     currentDepth + 1, response.iterations(), response.toolInvocations().size());
             return response.content();
         } catch (RunBudgetExceededException e) {
-            log.warn("Sub-Agent durch Lauf-Budget nicht gestartet oder abgebrochen: {}", e.getMessage());
-            throw e;
+            throw new RunBudgetExceededException(e, "Sub-Agent");
         } catch (Exception e) {
             log.error("Sub-Agent fehlgeschlagen (Tiefe {}): {}", currentDepth + 1, e.getMessage());
             return "Fehler beim Sub-Agenten: " + e.getMessage();

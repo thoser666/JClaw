@@ -139,7 +139,8 @@ class RunBudgetTest {
 
     @Test
     void rejectsNegativeLimits() {
-        assertThatThrownBy(() -> new RunBudget(Duration.ofSeconds(-1), 0, 0, nanos::get))
+        Duration negativeDuration = Duration.ofSeconds(-1);
+        assertThatThrownBy(() -> new RunBudget(negativeDuration, 0, 0, nanos::get))
                 .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> new RunBudget(Duration.ZERO, -1, 0, nanos::get))
                 .isInstanceOf(IllegalArgumentException.class);

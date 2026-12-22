@@ -61,11 +61,7 @@ final class BudgetedToolCallback implements ToolCallback {
             return callUnchecked(action);
         }
         budget.beforeToolCall();
-        Thread currentThread = Thread.currentThread();
-        AtomicBoolean fired = new AtomicBoolean(false);
-        AtomicBoolean active = new AtomicBoolean(true);
-        Object lock = new Object();
-        ScheduledFuture<?> watchdog = scheduleWatchdog(budget, currentThread, fired, active, lock);
+        Watchdog watchdog = Watchdog.start(budget, Thread.currentThread());
         try {
             String result = action.call();
             budget.afterToolCall();
@@ -73,7 +69,7 @@ final class BudgetedToolCallback implements ToolCallback {
         } catch (RunBudgetExceededException e) {
             throw e;
         } catch (Exception e) {
-            if (fired.get()) {
+            if (watchdog.fired()) {
                 budget.timeLimitExceeded();
             }
             budget.afterToolCall();
@@ -82,32 +78,8 @@ final class BudgetedToolCallback implements ToolCallback {
             }
             throw new IllegalStateException("Tool-Aufruf fehlgeschlagen: " + e.getMessage(), e);
         } finally {
-            synchronized (lock) {
-                active.set(false);
-                if (watchdog != null) {
-                    watchdog.cancel(false);
-                }
-            }
-            if (fired.get()) {
-                Thread.interrupted();
-            }
+            watchdog.close();
         }
-    }
-
-    private ScheduledFuture<?> scheduleWatchdog(RunBudget budget, Thread currentThread,
-                                                AtomicBoolean fired, AtomicBoolean active, Object lock) {
-        long remaining = budget.remainingDurationNanos();
-        if (remaining == Long.MAX_VALUE) {
-            return null;
-        }
-        return WATCHDOG.schedule(() -> {
-            synchronized (lock) {
-                if (active.get()) {
-                    fired.set(true);
-                    currentThread.interrupt();
-                }
-            }
-        }, remaining, TimeUnit.NANOSECONDS);
     }
 
     private static String callUnchecked(Callable<String> action) {
@@ -117,6 +89,54 @@ final class BudgetedToolCallback implements ToolCallback {
             throw runtimeException;
         } catch (Exception e) {
             throw new IllegalStateException("Tool-Aufruf fehlgeschlagen: " + e.getMessage(), e);
+        }
+    }
+
+    /** Unterbricht den laufenden Tool-Aufruf nach Moeglichkeit, sobald das Zeitlimit erreicht ist. */
+    private static final class Watchdog implements AutoCloseable {
+
+        private final Object monitor = new Object();
+        private final AtomicBoolean active = new AtomicBoolean(true);
+        private final AtomicBoolean fired = new AtomicBoolean(false);
+        private final ScheduledFuture<?> future;
+
+        private Watchdog(RunBudget budget, Thread currentThread) {
+            long remaining = budget.remainingDurationNanos();
+            if (remaining == Long.MAX_VALUE) {
+                this.future = null;
+                return;
+            }
+            this.future = WATCHDOG.schedule(() -> trigger(currentThread), remaining, TimeUnit.NANOSECONDS);
+        }
+
+        static Watchdog start(RunBudget budget, Thread currentThread) {
+            return new Watchdog(budget, currentThread);
+        }
+
+        private void trigger(Thread currentThread) {
+            synchronized (monitor) {
+                if (active.get()) {
+                    fired.set(true);
+                    currentThread.interrupt();
+                }
+            }
+        }
+
+        boolean fired() {
+            return fired.get();
+        }
+
+        @Override
+        public void close() {
+            synchronized (monitor) {
+                active.set(false);
+                if (future != null) {
+                    future.cancel(false);
+                }
+            }
+            if (fired.get()) {
+                Thread.interrupted();
+            }
         }
     }
 }

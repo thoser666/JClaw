@@ -21,6 +21,14 @@ public class RunBudgetExceededException extends RuntimeException {
         this.used = used;
     }
 
+    /** Rethrow mit Kontext, ohne Budgetart, Limit und Verbrauch zu verlieren. */
+    public RunBudgetExceededException(RunBudgetExceededException cause, String context) {
+        super(context + ": " + cause.getMessage(), cause);
+        this.kind = cause.kind;
+        this.limit = cause.limit;
+        this.used = cause.used;
+    }
+
     public RunBudgetKind kind() {
         return kind;
     }

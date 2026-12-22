@@ -30,6 +30,9 @@ import java.util.UUID;
 public class ClawAgentService implements ExecuteTaskUseCase {
 
     private static final Logger log = LoggerFactory.getLogger(ClawAgentService.class);
+    private static final String AGENT_NAME = "jclaw";
+    private static final String META_AGENT = "agent";
+    private static final String META_SESSION_ID = "sessionId";
 
     private static final String BASE_SYSTEM_PROMPT = """
             Du bist JClaw, ein autonomer und hochgradig strukturierter Software-Agent.
@@ -114,8 +117,8 @@ public class ClawAgentService implements ExecuteTaskUseCase {
             // before_agent_run (OpenClaw): blockbarer Hook vor der eigentlichen Verarbeitung.
             // Blockiert, liefert der Agent eine Antwort ohne den Provider zu rufen.
             PluginHookDispatcher.HookOutcome runDecision = pluginHooks.dispatch("before_agent_run",
-                    Map.of("agent", "jclaw", "task", command.prompt(),
-                            "sessionId", sessionId == null ? "" : sessionId));
+                    Map.of(META_AGENT, AGENT_NAME, "task", command.prompt(),
+                            META_SESSION_ID, sessionId == null ? "" : sessionId));
             if (runDecision.blocked()) {
                 log.warn("Agent-Ausführung blockiert durch before_agent_run-Hook: {}", runDecision.message());
                 return AgentResponse.blocked("Agent-Ausführung blockiert durch Plugin-Hook: " + runDecision.message());
@@ -128,7 +131,7 @@ public class ClawAgentService implements ExecuteTaskUseCase {
             // before_agent_finalize (OpenClaw): beobachtet vor dem Zusammenbau der finalen
             // Antwort (Katalog-Registrierung, JClaw emittiert die Stage ohne Block-Auswertung).
             pluginHooks.dispatch("before_agent_finalize",
-                    Map.of("agent", "jclaw", "sessionId", sessionId == null ? "" : sessionId));
+                    Map.of(META_AGENT, AGENT_NAME, META_SESSION_ID, sessionId == null ? "" : sessionId));
 
             AgentResponse finalResponse = sessionId == null
                     ? rawResponse
@@ -136,14 +139,13 @@ public class ClawAgentService implements ExecuteTaskUseCase {
 
             // agent_end (OpenClaw): beobachtet nach Abschluss des Agent-Laufs.
             pluginHooks.dispatch("agent_end",
-                    Map.of("agent", "jclaw", "sessionId", sessionId == null ? "" : sessionId,
+                    Map.of(META_AGENT, AGENT_NAME, META_SESSION_ID, sessionId == null ? "" : sessionId,
                             "iterations", finalResponse.iterations(),
                             "timestamp", Instant.now().toString()));
             return finalResponse;
         } catch (RunBudgetExceededException e) {
-            log.warn("Agent-Lauf für Session '{}' durch Lauf-Budget abgebrochen: {}", sessionId, e.getMessage());
             auditRunBudgetExceeded(sessionId, e);
-            throw e;
+            throw new RunBudgetExceededException(e, "Agent-Lauf");
         }
     }
 

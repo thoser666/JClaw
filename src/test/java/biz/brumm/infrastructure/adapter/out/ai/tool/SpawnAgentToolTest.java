@@ -112,7 +112,7 @@ class SpawnAgentToolTest {
         RunBudget budget = new RunBudget(Duration.ZERO, 4, 0);
         SpawnAgentTool tool = new SpawnAgentTool(aiProviderPort, 3);
 
-        try (RunBudgetContext.Scope _ = RunBudgetContext.activate(budget)) {
+        try (var _ = RunBudgetContext.activate(budget)) {
             assertThat(tool.spawnAgent("Aufgabe", null)).isEqualTo("ok");
         }
 
@@ -128,7 +128,7 @@ class SpawnAgentToolTest {
         RunBudget budget = new RunBudget(Duration.ZERO, 1, 0);
         budget.beforeToolCall();
 
-        try (RunBudgetContext.Scope _ = RunBudgetContext.activate(budget)) {
+        try (var _ = RunBudgetContext.activate(budget)) {
             assertThatThrownBy(() -> tool.spawnAgent("Aufgabe", null))
                     .isInstanceOfSatisfying(RunBudgetExceededException.class, ex -> {
                         assertThat(ex.kind()).isEqualTo(RunBudgetKind.TOOL_CALLS);
@@ -147,7 +147,7 @@ class SpawnAgentToolTest {
                 .thenThrow(new RunBudgetExceededException(RunBudgetKind.TOKENS, 100, 120));
         SpawnAgentTool tool = new SpawnAgentTool(aiProviderPort, 3);
 
-        try (RunBudgetContext.Scope _ = RunBudgetContext.activate(budget)) {
+        try (var _ = RunBudgetContext.activate(budget)) {
             assertThatThrownBy(() -> tool.spawnAgent("Aufgabe", null))
                     .isInstanceOfSatisfying(RunBudgetExceededException.class,
                             ex -> assertThat(ex.kind()).isEqualTo(RunBudgetKind.TOKENS));

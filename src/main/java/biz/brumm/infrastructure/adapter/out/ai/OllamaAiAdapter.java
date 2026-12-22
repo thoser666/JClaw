@@ -19,7 +19,6 @@ import biz.brumm.domain.service.CompactionService;
 import biz.brumm.domain.service.MemoryVaultService;
 import biz.brumm.domain.service.PromptInjectionGuard;
 import biz.brumm.domain.service.RunBudgetContext;
-import biz.brumm.domain.service.RunBudgetExceededException;
 import biz.brumm.config.RunBudgetProperties;
 import biz.brumm.infrastructure.adapter.out.plugin.NodeSidecarPluginRuntime;
 import biz.brumm.infrastructure.mcp.McpToolRegistry;
@@ -110,6 +109,7 @@ public class OllamaAiAdapter implements AiProviderPort {
                 nodeSidecarPluginRuntimeProvider, modelCallRetry, promptInjectionGuard, null);
     }
 
+    @SuppressWarnings({"deprecation", "java:S1874"})
     public OllamaAiAdapter(ChatModel chatModel, ToolCallingManager toolCallingManager, List<AgentTool> tools,
                            ObjectProvider<McpToolRegistry> mcpToolRegistry, ChatMemory chatMemory,
                            ToolPolicy toolPolicy, ObjectProvider<HookCallback> hookCallbackProvider,
@@ -348,9 +348,6 @@ public class OllamaAiAdapter implements AiProviderPort {
 
         log.warn("Agent hat nach {} Iteration(en) keine finale Antwort geliefert.", maxIterations);
         throw new AgentLoopLimitExceededException(maxIterations);
-        } catch (RunBudgetExceededException e) {
-            log.warn("Agent-Lauf durch Lauf-Budget abgebrochen: {}", e.getMessage());
-            throw e;
         } finally {
             scope.close();
         }

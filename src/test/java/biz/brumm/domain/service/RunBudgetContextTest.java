@@ -21,7 +21,7 @@ class RunBudgetContextTest {
     void scopeSetsAndClearsBudgetEvenOnException() {
         RunBudget budget = new RunBudget(Duration.ZERO, 10, 0);
 
-        try (RunBudgetContext.Scope _ = RunBudgetContext.activate(budget)) {
+        try (var _ = RunBudgetContext.activate(budget)) {
             assertThat(RunBudgetContext.current()).isSameAs(budget);
         }
 
@@ -33,8 +33,8 @@ class RunBudgetContextTest {
         RunBudget parent = new RunBudget(Duration.ZERO, 10, 0);
         RunBudget child = new RunBudget(Duration.ZERO, 5, 0);
 
-        try (RunBudgetContext.Scope outer = RunBudgetContext.activate(parent)) {
-            try (RunBudgetContext.Scope inner = RunBudgetContext.activate(child)) {
+        try (var _ = RunBudgetContext.activate(parent)) {
+            try (var _ = RunBudgetContext.activate(child)) {
                 assertThat(RunBudgetContext.current()).isSameAs(child);
             }
             assertThat(RunBudgetContext.current()).isSameAs(parent);
@@ -73,29 +73,29 @@ class RunBudgetContextTest {
     @Test
     void sequentialRunsDoNotShareBudget() {
         RunBudget first = new RunBudget(Duration.ZERO, 1, 0);
-        try (RunBudgetContext.Scope _ = RunBudgetContext.activate(first)) {
+        try (var _ = RunBudgetContext.activate(first)) {
             first.beforeToolCall();
         }
         RunBudget second = new RunBudget(Duration.ZERO, 2, 0);
-        try (RunBudgetContext.Scope _ = RunBudgetContext.activate(second)) {
+        try (var _ = RunBudgetContext.activate(second)) {
             second.beforeToolCall();
             assertThat(RunBudgetContext.current()).isSameAs(second);
         }
         assertThat(RunBudgetContext.current()).isNull();
         assertThat(first.toolCallsUsed()).isEqualTo(1);
         assertThat(second.toolCallsUsed()).isEqualTo(1);
-        assertThatThrownBy(() -> first.beforeToolCall())
+        assertThatThrownBy(first::beforeToolCall)
                 .isInstanceOfSatisfying(RunBudgetExceededException.class,
                         ex -> assertThat(ex.kind()).isEqualTo(RunBudgetKind.TOOL_CALLS));
     }
 
     private static void runInScope(RunBudget budget, CountDownLatch started, CountDownLatch release,
                                    List<RunBudget> observed) {
-        try (RunBudgetContext.Scope _ = RunBudgetContext.activate(budget)) {
+        try (var _ = RunBudgetContext.activate(budget)) {
             started.countDown();
             try {
                 release.await();
-            } catch (InterruptedException e) {
+            } catch (InterruptedException _) {
                 Thread.currentThread().interrupt();
                 return;
             }

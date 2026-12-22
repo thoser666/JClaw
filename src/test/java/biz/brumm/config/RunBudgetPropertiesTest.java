@@ -36,13 +36,15 @@ class RunBudgetPropertiesTest {
 
     @Test
     void rejectsNegativeValuesAtStartup() {
-        assertThatThrownBy(() -> new RunBudgetProperties(Duration.ofSeconds(-1), 32, 0))
+        Duration negativeDuration = Duration.ofSeconds(-1);
+        Duration oneMinute = Duration.ofMinutes(1);
+        assertThatThrownBy(() -> new RunBudgetProperties(negativeDuration, 32, 0))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("max-duration");
-        assertThatThrownBy(() -> new RunBudgetProperties(Duration.ofMinutes(1), -1, 0))
+        assertThatThrownBy(() -> new RunBudgetProperties(oneMinute, -1, 0))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("max-tool-calls");
-        assertThatThrownBy(() -> new RunBudgetProperties(Duration.ofMinutes(1), 32, -1))
+        assertThatThrownBy(() -> new RunBudgetProperties(oneMinute, 32, -1))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("max-tokens");
     }

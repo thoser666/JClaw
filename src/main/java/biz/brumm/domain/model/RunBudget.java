@@ -1,6 +1,8 @@
 package biz.brumm.domain.model;
 
 import biz.brumm.domain.service.RunBudgetExceededException;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.time.Duration;
 import java.util.Objects;
@@ -17,6 +19,8 @@ import java.util.function.LongSupplier;
  * von {@code 0} ist deaktiviert.
  */
 public final class RunBudget {
+
+    private static final Logger log = LoggerFactory.getLogger(RunBudget.class);
 
     private final Duration maxDuration;
     private final int maxToolCalls;
@@ -181,6 +185,10 @@ public final class RunBudget {
 
     private RunBudgetExceededException fail(RunBudgetKind kind, long limit, long used) {
         RunBudgetExceededException candidate = new RunBudgetExceededException(kind, limit, used);
-        return violation.compareAndSet(null, candidate) ? candidate : violation.get();
+        if (violation.compareAndSet(null, candidate)) {
+            log.warn("Agent-Lauf durch Lauf-Budget beendet: {}", candidate.getMessage());
+            return candidate;
+        }
+        return violation.get();
     }
 }

@@ -189,6 +189,7 @@ class RunBudgetEvalScenariosTest {
         return EvalRunner.create(provider, steps, tools, name -> true, null, null, newMemory());
     }
 
+    @SuppressWarnings({"deprecation", "java:S1874"})
     private static ChatMemory newMemory() {
         return MessageWindowChatMemory.builder()
                 .chatMemoryRepository(new InMemoryChatMemoryRepository())

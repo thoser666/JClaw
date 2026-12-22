@@ -107,6 +107,7 @@ public class OpenAiCompatibleAiAdapter implements AiProviderPort {
                 promptInjectionGuard, null);
     }
 
+    @SuppressWarnings({"deprecation", "java:S1874"})
     public OpenAiCompatibleAiAdapter(OpenAiProperties properties, List<AgentTool> tools,
                                      org.springframework.beans.factory.ObjectProvider<McpToolRegistry> mcpToolRegistry,
                                      ChatMemory chatMemory, ToolPolicy toolPolicy,
@@ -161,6 +162,7 @@ public class OpenAiCompatibleAiAdapter implements AiProviderPort {
     }
 
     @Override
+    @SuppressWarnings("java:S1141")
     public AgentResponse execute(AgentCommand command, String systemPrompt, int maxIterations) {
         RunBudget budget = command.budget() == null ? runBudgetProperties.newBudget() : command.budget();
         RunBudgetContext.Scope scope = RunBudgetContext.activate(budget);
@@ -347,9 +349,6 @@ public class OpenAiCompatibleAiAdapter implements AiProviderPort {
         }
         return new AgentResponse(finalContent, java.time.Instant.now(), invocations, iterations, command.contextId(),
                 usage);
-        } catch (RunBudgetExceededException e) {
-            log.warn("Agent-Lauf durch Lauf-Budget abgebrochen: {}", e.getMessage());
-            throw e;
         } finally {
             scope.close();
         }

@@ -11,6 +11,8 @@ import org.springframework.ai.tool.ToolCallback;
 import org.springframework.ai.tool.annotation.Tool;
 
 import java.time.Duration;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -36,7 +38,7 @@ class RunBudgetToolCallbackTest {
         RunBudget budget = new RunBudget(Duration.ZERO, 1, 0);
         ToolCallback callback = new BudgetedToolCallback(ToolCallbacks.from(tool)[0]);
 
-        try (RunBudgetContext.Scope _ = RunBudgetContext.activate(budget)) {
+        try (var _ = RunBudgetContext.activate(budget)) {
             assertThat(callback.call("{}")).contains("ok");
             assertThat(budget.toolCallsUsed()).isEqualTo(1);
             assertThatThrownBy(() -> callback.call("{}"))
@@ -56,7 +58,7 @@ class RunBudgetToolCallbackTest {
         RunBudget budget = new RunBudget(Duration.ofMillis(150), 0, 0);
         ToolCallback callback = new BudgetedToolCallback(ToolCallbacks.from(tool)[0]);
 
-        try (RunBudgetContext.Scope _ = RunBudgetContext.activate(budget)) {
+        try (var _ = RunBudgetContext.activate(budget)) {
             long start = System.nanoTime();
             assertThatThrownBy(() -> callback.call("{}"))
                     .isInstanceOfSatisfying(RunBudgetExceededException.class,
@@ -91,9 +93,9 @@ class RunBudgetToolCallbackTest {
         public String slow() {
             calls.incrementAndGet();
             try {
-                Thread.sleep(5_000);
+                new CountDownLatch(1).await(5, TimeUnit.SECONDS);
                 return "fertig";
-            } catch (InterruptedException e) {
+            } catch (InterruptedException _) {
                 Thread.currentThread().interrupt();
                 interrupted.set(true);
                 return "unterbrochen";
