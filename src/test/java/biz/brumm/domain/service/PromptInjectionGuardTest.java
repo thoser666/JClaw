@@ -9,6 +9,7 @@ import org.junit.jupiter.api.Test;
 import org.slf4j.LoggerFactory;
 
 import java.util.List;
+import java.util.Locale;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -136,6 +137,8 @@ class PromptInjectionGuardTest {
                 .hasFindings()).isFalse();
         assertThat(guard.check("prompt", "   ").hasFindings()).isFalse();
         assertThat(guard.check("prompt", null).hasFindings()).isFalse();
+        // Viele '<' ohne schliessendes '>' duerfen nicht polynomiell langsam werden.
+        assertThat(guard.check("tool:web_fetch", "<".repeat(20000) + " harmlos").hasFindings()).isFalse();
     }
 
     @Test
@@ -156,7 +159,7 @@ class PromptInjectionGuardTest {
             assertThat(result.blocked()).isTrue();
             String excerpt = result.findings().get(0).excerpt();
             assertThat(excerpt).contains("[redacted]");
-            assertThat(excerpt.toUpperCase()).doesNotContain("TOPSECRET");
+            assertThat(excerpt.toUpperCase(Locale.ROOT)).doesNotContain("TOPSECRET");
             assertThat(excerpt).doesNotContain("LANGE_EINLEITUNG");
             assertThat(excerpt).doesNotContain("LANGE_ANHAENGUNG");
             assertThat(excerpt.length()).isLessThanOrEqualTo(PromptInjectionGuard.MAX_EXCERPT_CHARS + 6);
@@ -165,7 +168,7 @@ class PromptInjectionGuardTest {
                     .map(ILoggingEvent::getFormattedMessage)
                     .reduce("", (a, b) -> a + "\n" + b);
             assertThat(logged).contains("quelle=tool:web_fetch", "regel=PI-001", "schwere=HIGH");
-            assertThat(logged.toUpperCase()).doesNotContain("TOPSECRET");
+            assertThat(logged.toUpperCase(Locale.ROOT)).doesNotContain("TOPSECRET");
             assertThat(logged).doesNotContain("LANGE_EINLEITUNG");
             assertThat(logged).doesNotContain("x".repeat(100));
         } finally {
