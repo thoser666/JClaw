@@ -218,7 +218,7 @@ Zusätzlich zu `application.properties` kann eine `openclaw.json`-Datei im Proje
 }
 ```
 
-* Die JSON5-Datei wird beim Start automatisch als `EnvironmentPostProcessor` geladen.
+* Die JSON5-Datei wird beim Start automatisch als `EnvironmentPostProcessor` geladen (registriert in `META-INF/spring.factories` unter `org.springframework.boot.EnvironmentPostProcessor`).
 * **Kurzschlüssel** werden automatisch auf Spring-Boot-Property-Namen gemappt (z. B. `agents.max-iterations` → `jclaw.agent.max-iterations`).
 * **`${VAR}`-Substitution**: Werte können Umgebungsvariablen oder interne Referenzen enthalten.
 * **`$include`**: Dateien können per `$include: "base.json5"` eingebunden werden (relative Pfade).
