@@ -185,7 +185,11 @@ private final ChannelService channelService;
 
         ChannelMessage msg = ChannelMessage.inbound(channelId, externalId, content,
                 senderId, senderName, threadId, sessionId);
-        channelService.handleInbound(msg);
+        if (!channelService.handleInbound(msg)) {
+            return ResponseEntity.badRequest().body(Map.of(
+                    "blocked", true,
+                    "error", "Nachricht blockiert: Prompt-Injection-Schutz oder Hook hat verdaechtige Instruktionen erkannt."));
+        }
         return ResponseEntity.ok(messageToMap(msg));
     }
 

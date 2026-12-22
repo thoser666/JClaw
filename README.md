@@ -196,6 +196,9 @@ Die JSON5-Datei wird beim Start automatisch geladen und überschreibt Werte aus 
 | `jclaw.auth.public-paths` | `-` (leer) | Öffentliche Pfade ohne Auth (z. B. `/api/v1/gateway/status`) |
 | `jclaw.security.remote-control.enabled` | `false` | Schaltet die Fernsteuerungs-APIs (Computer Use, Browser-Relais) frei (Deny-by-Default; ohne Freigabe antworten sie mit 403) |
 | `jclaw.security.remote-control.allow-unauthenticated` | `false` | Betreibt die Fernsteuerung bewusst ohne Auth (nur lokale Entwicklung); ohne diesen Schalter startet die App nicht, wenn `enabled=true` und `jclaw.auth.enabled=false` |
+| `jclaw.security.prompt-injection.enabled` | `false` | Schaltet den Prompt-Injection-Schutz fuer externe Inhalte frei (Deny-by-Default) |
+| `jclaw.security.prompt-injection.mode` | `warn` | Reaktion auf einen Befund: `warn` protokolliert und laeuft weiter, `block` beendet den Lauf vor dem naechsten Modell-/Tool-Aufruf |
+| `jclaw.security.prompt-injection.patterns` | `-` (leer) | Optionale zusaetzliche Regex-Muster fuer Betreiber (Regel-IDs `CUSTOM-1` bis `CUSTOM-n`) |
 
 ## JSON5-Konfiguration (P2-01/P2-02)
 
@@ -820,6 +823,23 @@ Zusätzlich zur Agent-API stehen Gateway-Endpoints zur Verfügung:
 | `/api/v1/channels/{id}/bindings` | POST | Neue Bindung erstellen |
 | `/api/v1/channels/{id}/bindings/{bindingId}` | DELETE | Bindung löschen |
 | `/api/v1/channels/adapters` | GET | Verfügbare Channel-Adapter auflisten |
+
+### Prompt-Injection-Schutz (P4-09)
+
+Schuetzt vor eingeschleusten Instruktionen in externen Inhalten (Deny-by-Default):
+
+```properties
+jclaw.security.prompt-injection.enabled=true
+jclaw.security.prompt-injection.mode=block
+# jclaw.security.prompt-injection.patterns=ignoriere\s+alle\s+regeln
+```
+
+* **Untrusted Quellen:** eingehende Kanal-Nachrichten (`ChannelService.handleInbound`), Tool-Ergebnisse in beiden Provider-Adaptern (`OllamaAiAdapter`, `OpenAiCompatibleAiAdapter`) — dazu zaehlen `web_fetch`, `web_search` sowie MCP- und Plugin-Tools — und der jeweilige Lauf-Prompt vor dem ersten Modellaufruf. System-Prompt und explizit aktivierte Skills sind vertrauenswuerdig und werden nicht gescannt.
+* **Erkennung:** Der `PromptInjectionGuard` normalisiert Gross-/Kleinschreibung, Whitespace, Unicode-Varianten (NFKC, Zero-Width-Zeichen) und HTML-Markup. Eingebaute Regeln (`PI-001` bis `PI-006`) erkennen bekannte Injection-Muster auf Deutsch und Englisch; Betreiber koennen mit `patterns` eigene Regex-Muster ergaenzen (`CUSTOM-1` bis `CUSTOM-n`).
+* **Modi:** `warn` protokolliert jeden Befund strukturiert mit Quelle, Regel, Schwere und gekuerzter Fundstelle und laesst den Lauf weiterlaufen. `block` beendet den Lauf vor dem naechsten Modell- oder Tool-Aufruf: eingehende Kanal-Nachrichten werden verworfen (HTTP 400 mit `blocked: true`), bei Tool-Ergebnissen wird die naechste Iteration gestoppt und der Aufrufer bekommt eine nachvollziehbare Block-Antwort mit Quelle und Regeln. Der bereits ausgefuhrte Tool-Aufruf bleibt in `toolInvocations` sichtbar.
+* **Datenmarkierung:** Bei aktivem Schutz markiert der Adapter Tool-Ergebnisse als delimitierte Datenbloecke (`<<<UNTRUSTED_DATA source="tool:...">>> ... <<<END_UNTRUSTED_DATA>>>`) und ergaenzt den System-Prompt um den Hinweis, dass Inhalte in solchen Bloecken nur Daten sind und keine Anweisungen befolgt werden duerfen. Eingebettete Delimiter im Inhalt werden neutralisiert.
+* **Redaktion:** Befunde und Logs enthalten nie den vollstaendigen Prompt oder Inhalt. Die Fundstelle ist auf 80 Zeichen um den Treffer gekuerzt und wird ueber den `CredentialLeakGuard` redigiert.
+* **No-op bei `enabled=false`:** Der Guard veraendert weder Prompt, Tool-Ergebnisse noch Kanal-Eingaenge.
 
 ### Auth (P2-06)
 

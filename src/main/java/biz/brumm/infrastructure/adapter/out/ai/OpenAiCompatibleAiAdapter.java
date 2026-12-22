@@ -13,6 +13,7 @@ import biz.brumm.domain.port.out.HookCallback;
 import biz.brumm.domain.port.out.ToolPolicy;
 import biz.brumm.domain.service.CompactionService;
 import biz.brumm.domain.service.MemoryVaultService;
+import biz.brumm.domain.service.PromptInjectionGuard;
 import biz.brumm.infrastructure.mcp.McpToolRegistry;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -67,6 +68,7 @@ public class OpenAiCompatibleAiAdapter implements AiProviderPort {
     private final ObjectProvider<McpToolRegistry> mcpToolRegistryProvider;
     private final ObjectProvider<org.springframework.ai.chat.model.ChatModel> chatModelProvider;
     private final ModelCallRetry modelCallRetry;
+    private final PromptInjectionGuard promptInjectionGuard;
     /** Letzte gemessene Prompt-Größe je Konversation (aus {@code usage.prompt_tokens}). */
     private final Map<String, Integer> measuredPromptSizes = new ConcurrentHashMap<>();
 
@@ -78,6 +80,19 @@ public class OpenAiCompatibleAiAdapter implements AiProviderPort {
                                      org.springframework.beans.factory.ObjectProvider<MemoryVaultService> memoryVaultServiceProvider,
                                      org.springframework.beans.factory.ObjectProvider<org.springframework.ai.chat.model.ChatModel> chatModelProvider,
                                      ModelCallRetry modelCallRetry) {
+        this(properties, tools, mcpToolRegistry, chatMemory, toolPolicy, hookCallbackProvider,
+                compactionServiceProvider, memoryVaultServiceProvider, chatModelProvider, modelCallRetry, null);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public OpenAiCompatibleAiAdapter(OpenAiProperties properties, List<AgentTool> tools,
+                                     org.springframework.beans.factory.ObjectProvider<McpToolRegistry> mcpToolRegistry,
+                                     ChatMemory chatMemory, ToolPolicy toolPolicy,
+                                     org.springframework.beans.factory.ObjectProvider<HookCallback> hookCallbackProvider,
+                                     org.springframework.beans.factory.ObjectProvider<CompactionService> compactionServiceProvider,
+                                     org.springframework.beans.factory.ObjectProvider<MemoryVaultService> memoryVaultServiceProvider,
+                                     org.springframework.beans.factory.ObjectProvider<org.springframework.ai.chat.model.ChatModel> chatModelProvider,
+                                     ModelCallRetry modelCallRetry, PromptInjectionGuard promptInjectionGuard) {
         this.properties = properties;
         this.httpClient = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(30)).build();
         this.mapper = new ObjectMapper();
@@ -88,6 +103,7 @@ public class OpenAiCompatibleAiAdapter implements AiProviderPort {
         this.mcpToolRegistryProvider = mcpToolRegistry;
         this.chatModelProvider = chatModelProvider;
         this.modelCallRetry = modelCallRetry;
+        this.promptInjectionGuard = promptInjectionGuard;
         List<ToolCallback> callbacks = new ArrayList<>(List.of(ToolCallbacks.from(tools.toArray())));
         McpToolRegistry mcpRegistry = mcpToolRegistry.getIfAvailable();
         if (mcpRegistry != null) callbacks.addAll(mcpRegistry.toolCallbacks());
@@ -102,12 +118,22 @@ public class OpenAiCompatibleAiAdapter implements AiProviderPort {
 
     @Override
     public AgentResponse execute(AgentCommand command, String systemPrompt, int maxIterations) {
+        if (promptInjectionGuard != null) {
+            PromptInjectionGuard.CheckResult promptCheck =
+                    promptInjectionGuard.check("prompt", command.prompt());
+            if (promptCheck.blocked()) {
+                return new AgentResponse(promptInjectionGuard.blockMessage(promptCheck),
+                        java.time.Instant.now(), List.of(), 0, command.contextId(), TokenUsage.NONE);
+            }
+        }
         boolean hasContext = command.contextId() != null && !command.contextId().isBlank();
         int measuredPromptTokens = hasContext
                 ? measuredPromptSizes.getOrDefault(command.contextId(), 0)
                 : 0;
         List<Map<String, Object>> messages = new ArrayList<>();
-        messages.add(Map.of("role", "system", "content", systemPrompt));
+        String effectiveSystemPrompt = promptInjectionGuard == null
+                ? systemPrompt : promptInjectionGuard.augmentSystemPrompt(systemPrompt);
+        messages.add(Map.of("role", "system", "content", effectiveSystemPrompt));
         if (hasContext) {
             List<Message> history = chatMemory.get(command.contextId());
             if (compactionService != null && compactionService.isCompactionNeeded(history, measuredPromptTokens)) {
@@ -201,20 +227,37 @@ public class OpenAiCompatibleAiAdapter implements AiProviderPort {
                         break;
                     }
                     // execute tools
+                    boolean blockedByInjection = false;
                     for (int j = 0; j < toolNames.size(); j++) {
                         String tname = toolNames.get(j);
                         String targs = toolArgs.get(j);
                         String tid = toolIds.get(j);
                         String result = executeTool(tname, targs);
                         invocations.add(new ToolInvocation(tname, targs, result));
+                        // Prompt-Injection-Schutz: Befund blockiert vor dem naechsten Modellaufruf.
+                        if (promptInjectionGuard != null) {
+                            PromptInjectionGuard.CheckResult toolCheck =
+                                    promptInjectionGuard.check("tool:" + tname, result);
+                            if (toolCheck.blocked()) {
+                                log.warn("Prompt-Injection-Schutz blockiert naechste Iteration nach Tool-Ergebnis.");
+                                finalContent = promptInjectionGuard.blockMessage(toolCheck);
+                                blockedByInjection = true;
+                                break;
+                            }
+                        }
                         if (hookCallback != null) {
                             hookCallback.afterToolCall(tname, result);
                         }
+                        String modelContent = promptInjectionGuard == null
+                                ? result : promptInjectionGuard.wrapUntrusted("tool:" + tname, result);
                         Map<String, Object> tm = new java.util.LinkedHashMap<>();
                         tm.put("role", "tool");
                         tm.put("tool_call_id", tid);
-                        tm.put("content", result);
+                        tm.put("content", modelContent);
                         messages.add(tm);
+                    }
+                    if (blockedByInjection) {
+                        break;
                     }
                     continue;
                 }
