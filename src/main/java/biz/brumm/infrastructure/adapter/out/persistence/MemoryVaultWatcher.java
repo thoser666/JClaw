@@ -67,6 +67,7 @@ public class MemoryVaultWatcher implements AutoCloseable {
         executor.submit(this::watchLoop);
     }
 
+    @SuppressWarnings({"BusyWait"})
     private void watchLoop() {
         while (running.get()) {
             try {
@@ -81,7 +82,6 @@ public class MemoryVaultWatcher implements AutoCloseable {
                             log.info("Memory-Vault-Datei geändert: {} — Sync in {} ms.",
                                     changedFile, DEBOUNCE_MILLIS);
 
-                            //noinspection BusyWait
                             Thread.sleep(DEBOUNCE_MILLIS);
 
                             if (running.get()) {

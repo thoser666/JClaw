@@ -61,6 +61,7 @@ public class Json5ConfigWatcher implements AutoCloseable {
         executor.submit(this::watchLoop);
     }
 
+    @SuppressWarnings("BusyWait")
     private void watchLoop() {
         while (running.get()) {
             try {
@@ -74,7 +75,6 @@ public class Json5ConfigWatcher implements AutoCloseable {
                                     changedFile, DEBOUNCE_MILLIS);
 
                             // Debounce: Warten, bis die Datei fertig geschrieben ist
-                            //noinspection BusyWait
                             Thread.sleep(DEBOUNCE_MILLIS);
 
                             // Doppelten Event verarbeiten

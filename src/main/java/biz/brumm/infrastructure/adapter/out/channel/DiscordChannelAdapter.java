@@ -375,10 +375,10 @@ public class DiscordChannelAdapter implements ChannelMediaAdapter {
         void close() throws Exception;
     }
 
+    @SuppressWarnings({"resource"})
     private static SessionHandle connectSocket(String webSocketUrl, SocketMessageHandler handler)
             throws Exception {
         WebSocketContainer container = ContainerProvider.getWebSocketContainer();
-        //noinspection resource
         Session session = container.connectToServer(new ClientEndpointImpl(handler), URI.create(webSocketUrl));
         return new SessionHandle() {
             @Override
