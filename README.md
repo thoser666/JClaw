@@ -101,6 +101,7 @@ Das Projekt folgt der hexagonalen Struktur unter dem Package-Stamm `biz.brumm`:
   * `FileTool` (`readFile`, `listDirectory`, `writeFile`, `glob`, `grep`) und `apply_patch` – Dateizugriff, -suche und -änderung innerhalb eines konfigurierten Arbeitsverzeichnisses (optional).
   * `ShellTool` (`runCommand`) – führt Shell-Befehle im Arbeitsverzeichnis aus (optional).
   * `SpawnAgentTool` (`spawn_agent`) – startet einen Sub-Agenten mit eigenem Prompt und denselben Werkzeugen (optional).
+* **Laufzeit-Budgets (Issue #50):** Jeder Agent-Lauf erzwingt ein eigenes Budget fuer Wanduhrzeit (`jclaw.agent.budget.max-duration`, Default `5m`), Tool-Aufrufe (`jclaw.agent.budget.max-tool-calls`, Default `32`) und Tokens (`jclaw.agent.budget.max-tokens`, Default `0` = aus). Vor jedem Modell- und Tool-Aufruf wird geprueft; ein Budgetabbruch wirft `RunBudgetExceededException` mit Budgetart, Limit und Verbrauch (HTTP 429) und ist von Hook-Blockaden und dem Iterationslimit unterscheidbar. Sub-Agenten erben das Restbudget des Elternlaufs; `0` deaktiviert das jeweilige Limit.
 * **Tool-Policies (P1-08):** Über `jclaw.agent.tools.allow` / `.deny` lassen sich Werkzeuge freischalten oder sperren (Deny-by-Default; Deny schlägt Allow). Gesperrte Werkzeuge werden dem LLM gar nicht erst als Schema angeboten — analog zu OpenClaws `tools.allow`. Ruft das Modell ein gesperrtes oder unbekanntes Werkzeug trotzdem auf, wird der Aufruf abgewiesen: das Modell bekommt eine Fehlermeldung als Tool-Ergebnis und beendet den Lauf normal, statt dass der ganze Lauf abbricht.
 * **Spawn-Agent (P1-07):** Sub-Agenten bearbeiten eine Aufgabe eigenständig mit denselben Werkzeugen; die Rekursionstiefe ist konfigurierbar begrenzt (Deny-by-Default).
 * **Fehlerbehandlung:** Ein globaler `@RestControllerAdvice` beantwortet ungültige Anfragen (z. B. leeren Prompt) mit HTTP 400 und einer Fehlermeldung.
@@ -140,6 +141,9 @@ Die JSON5-Datei wird beim Start automatisch geladen und überschreibt Werte aus 
 | `spring.flyway.baseline-on-migrate` | `true` | Bestehende Datenbanken ohne Flyway-Historie werden auf Version 1 baselined |
 | `jclaw.agent.max-iterations` | `8` | Maximale Agent-Iterationen (Tool-Runden) |
 | `jclaw.agent.max-history-messages` | `10` | Nachrichten pro Kontext im Memory-Fenster |
+| `jclaw.agent.budget.max-duration` | `5m` | Wanduhrzeit-Limit eines Agent-Laufs (`0` = aus) |
+| `jclaw.agent.budget.max-tool-calls` | `32` | Maximale Tool-Aufrufe eines Agent-Laufs (`0` = aus) |
+| `jclaw.agent.budget.max-tokens` | `0` | Token-Limit eines Agent-Laufs (`0` = aus; ergaenzt das Session-Ziel-Budget) |
 | `jclaw.agent.plugins.dir` | `./plugins` | Verzeichnis mit Plugin-Ordnern (Manifeste) |
 | `jclaw.agent.plugins.runtime.enabled` | `false` | Schaltet die Plugin-Laufzeit frei (P4-01, Node-Sidecar; nur `true` startet den Sidecar, Deny-by-Default) |
 | `jclaw.agent.plugins.runtime.call-timeout-millis` | `15000` | Call-Timeout für Sidecar-Aufrufe der Plugin-Runtime |
@@ -374,7 +378,8 @@ jclaw.agent.spawnagent.max-depth=3
 * Der Sub-Agent erhält dieselben Werkzeuge wie der Haupt-Agent und führt den Agent-Loop mit eigener System-Prompt aus.
 * Optional kann eine `contextId` übergeben werden, um den Konversationskontext zu teilen; ohne Angabe wird ein frischer Kontext verwendet.
 * Die Rekursionstiefe ist durch `max-depth` begrenzt (Standard: 3), um endlose Verschachtelung zu verhindern.
-* Bei Erreichen des Limits oder bei Fehlern gibt das Werkzeug eine Fehlermeldung zurück.
+* Sub-Agenten erben das Restbudget des Elternlaufs und koennen es nicht ueberschreiten. Ist das Budget bereits erschoepft, wird kein Sub-Agent gestartet.
+* Bei Erreichen des Limits oder bei Fehlern gibt das Werkzeug eine Fehlermeldung zurueck; ein Lauf-Budgetabbruch wird als `RunBudgetExceededException` ausgewiesen.
 
 **Sicherheitshinweis:** `spawn_agent` ist mächtig und kann unerwartete Kosten verursachen. Standardmäßig ist das Werkzeug deaktiviert — aktivieren Sie es nur in kontrollierten Umgebungen.
 

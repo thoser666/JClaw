@@ -1,11 +1,13 @@
 package biz.brumm.domain.service;
 
 import biz.brumm.config.ClawAgentProperties;
+import biz.brumm.config.RunBudgetProperties;
 import biz.brumm.config.SkillProperties;
 import biz.brumm.domain.model.AgentCommand;
 import biz.brumm.domain.model.AgentResponse;
 import biz.brumm.domain.model.AuditEventTypes;
 import biz.brumm.domain.model.AuditOutcome;
+import biz.brumm.domain.model.RunBudget;
 import biz.brumm.domain.model.Session;
 import biz.brumm.domain.model.SessionGoal;
 import biz.brumm.domain.model.Skill;
@@ -44,20 +46,30 @@ public class ClawAgentService implements ExecuteTaskUseCase {
     private final PluginHookDispatcher pluginHooks;
     private final GoalService goalService;
     private final AuditService auditService;
+    private final RunBudgetProperties runBudgetProperties;
 
     public ClawAgentService(AiProviderPort aiProviderPort, ClawAgentProperties properties,
                             SkillProperties skillProperties, SkillProvider skillProvider,
                             SessionService sessionService, PluginHookDispatcher pluginHooks,
                             GoalService goalService) {
         this(aiProviderPort, properties, skillProperties, skillProvider, sessionService,
-                pluginHooks, goalService, null);
+                pluginHooks, goalService, null, RunBudgetProperties.defaults());
+    }
+
+    public ClawAgentService(AiProviderPort aiProviderPort, ClawAgentProperties properties,
+                            SkillProperties skillProperties, SkillProvider skillProvider,
+                            SessionService sessionService, PluginHookDispatcher pluginHooks,
+                            GoalService goalService, AuditService auditService) {
+        this(aiProviderPort, properties, skillProperties, skillProvider, sessionService,
+                pluginHooks, goalService, auditService, RunBudgetProperties.defaults());
     }
 
     @Autowired
     public ClawAgentService(AiProviderPort aiProviderPort, ClawAgentProperties properties,
                             SkillProperties skillProperties, SkillProvider skillProvider,
                             SessionService sessionService, PluginHookDispatcher pluginHooks,
-                            GoalService goalService, AuditService auditService) {
+                            GoalService goalService, AuditService auditService,
+                            RunBudgetProperties runBudgetProperties) {
         this.aiProviderPort = aiProviderPort;
         this.properties = properties;
         this.skillProperties = skillProperties;
@@ -66,10 +78,13 @@ public class ClawAgentService implements ExecuteTaskUseCase {
         this.pluginHooks = pluginHooks;
         this.goalService = goalService;
         this.auditService = auditService;
+        this.runBudgetProperties = runBudgetProperties == null
+                ? RunBudgetProperties.defaults() : runBudgetProperties;
     }
 
     @Override
     public AgentResponse handle(AgentCommand command) {
+        RunBudget runBudget = runBudgetProperties.newBudget();
         String effectiveContextId = command.contextId();
         String sessionId = null;
         long sessionTokens = 0;
@@ -95,34 +110,52 @@ public class ClawAgentService implements ExecuteTaskUseCase {
         }
 
         String resolvedContextId = effectiveContextId;
+        try {
+            // before_agent_run (OpenClaw): blockbarer Hook vor der eigentlichen Verarbeitung.
+            // Blockiert, liefert der Agent eine Antwort ohne den Provider zu rufen.
+            PluginHookDispatcher.HookOutcome runDecision = pluginHooks.dispatch("before_agent_run",
+                    Map.of("agent", "jclaw", "task", command.prompt(),
+                            "sessionId", sessionId == null ? "" : sessionId));
+            if (runDecision.blocked()) {
+                log.warn("Agent-Ausführung blockiert durch before_agent_run-Hook: {}", runDecision.message());
+                return AgentResponse.blocked("Agent-Ausführung blockiert durch Plugin-Hook: " + runDecision.message());
+            }
 
-        // before_agent_run (OpenClaw): blockbarer Hook vor der eigentlichen Verarbeitung.
-        // Blockiert, liefert der Agent eine Antwort ohne den Provider zu rufen.
-        PluginHookDispatcher.HookOutcome runDecision = pluginHooks.dispatch("before_agent_run",
-                Map.of("agent", "jclaw", "task", command.prompt(), "sessionId", sessionId == null ? "" : sessionId));
-        if (runDecision.blocked()) {
-            log.warn("Agent-Ausführung blockiert durch before_agent_run-Hook: {}", runDecision.message());
-            return AgentResponse.blocked("Agent-Ausführung blockiert durch Plugin-Hook: " + runDecision.message());
+            AgentCommand resolvedCommand = new AgentCommand(command.prompt(), resolvedContextId, runBudget);
+            AgentResponse rawResponse = aiProviderPort.execute(resolvedCommand, buildSystemPrompt(),
+                    properties.maxIterations());
+
+            // before_agent_finalize (OpenClaw): beobachtet vor dem Zusammenbau der finalen
+            // Antwort (Katalog-Registrierung, JClaw emittiert die Stage ohne Block-Auswertung).
+            pluginHooks.dispatch("before_agent_finalize",
+                    Map.of("agent", "jclaw", "sessionId", sessionId == null ? "" : sessionId));
+
+            AgentResponse finalResponse = sessionId == null
+                    ? rawResponse
+                    : recordSessionTurn(sessionId, sessionTokens, command.prompt(), rawResponse);
+
+            // agent_end (OpenClaw): beobachtet nach Abschluss des Agent-Laufs.
+            pluginHooks.dispatch("agent_end",
+                    Map.of("agent", "jclaw", "sessionId", sessionId == null ? "" : sessionId,
+                            "iterations", finalResponse.iterations(),
+                            "timestamp", Instant.now().toString()));
+            return finalResponse;
+        } catch (RunBudgetExceededException e) {
+            log.warn("Agent-Lauf für Session '{}' durch Lauf-Budget abgebrochen: {}", sessionId, e.getMessage());
+            auditRunBudgetExceeded(sessionId, e);
+            throw e;
         }
+    }
 
-        AgentCommand resolvedCommand = new AgentCommand(command.prompt(), resolvedContextId);
-        AgentResponse rawResponse = aiProviderPort.execute(resolvedCommand, buildSystemPrompt(),
-                properties.maxIterations());
-
-        // before_agent_finalize (OpenClaw): beobachtet vor dem Zusammenbau der finalen
-        // Antwort (Katalog-Registrierung, JClaw emittiert die Stage ohne Block-Auswertung).
-        pluginHooks.dispatch("before_agent_finalize",
-                Map.of("agent", "jclaw", "sessionId", sessionId == null ? "" : sessionId));
-
-        AgentResponse finalResponse = sessionId == null
-                ? rawResponse
-                : recordSessionTurn(sessionId, sessionTokens, command.prompt(), rawResponse);
-
-        // agent_end (OpenClaw): beobachtet nach Abschluss des Agent-Laufs.
-        pluginHooks.dispatch("agent_end",
-                Map.of("agent", "jclaw", "sessionId", sessionId == null ? "" : sessionId,
-                        "iterations", finalResponse.iterations(), "timestamp", Instant.now().toString()));
-        return finalResponse;
+    private void auditRunBudgetExceeded(String sessionId, RunBudgetExceededException e) {
+        if (auditService == null) {
+            return;
+        }
+        auditService.recordBestEffort(AuditEventTypes.AGENT_BUDGET_EXCEEDED, AuditOutcome.BLOCKED,
+                AuditService.SYSTEM_ACTOR, sessionId, "run",
+                Map.of("budgetType", e.kind().name(),
+                        "limit", String.valueOf(e.limit()),
+                        "used", String.valueOf(e.used())));
     }
 
     /**

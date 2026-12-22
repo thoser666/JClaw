@@ -1,6 +1,8 @@
 package biz.brumm.infrastructure.adapter.in.web;
 
+import biz.brumm.domain.model.RunBudgetKind;
 import biz.brumm.domain.service.AgentLoopLimitExceededException;
+import biz.brumm.domain.service.RunBudgetExceededException;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -20,6 +22,19 @@ class GlobalExceptionHandlerTest {
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
         assertThat(response.getBody()).isEqualTo(Map.of("error", "Ungültige Eingabe"));
+    }
+
+    @Test
+    void handlesRunBudgetExceededAsTooManyRequestsWithStructuredDetails() {
+        RunBudgetExceededException exception = new RunBudgetExceededException(RunBudgetKind.TOKENS, 100, 120);
+
+        ResponseEntity<Map<String, String>> response = handler.handleRunBudgetExceeded(exception);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.TOO_MANY_REQUESTS);
+        assertThat(response.getBody()).containsEntry("budgetType", "TOKENS")
+                .containsEntry("limit", "100")
+                .containsEntry("used", "120")
+                .containsEntry("error", exception.getMessage());
     }
 
     @Test

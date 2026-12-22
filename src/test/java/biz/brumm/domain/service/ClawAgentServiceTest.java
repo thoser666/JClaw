@@ -2,11 +2,15 @@ package biz.brumm.domain.service;
 
 import biz.brumm.config.ClawAgentProperties;
 import biz.brumm.config.GuardrailProperties;
+import biz.brumm.config.RunBudgetProperties;
 import biz.brumm.config.SessionProperties;
 import biz.brumm.config.SkillProperties;
 import biz.brumm.domain.model.AgentCommand;
 import biz.brumm.domain.model.AgentResponse;
+import biz.brumm.domain.model.AuditEventTypes;
+import biz.brumm.domain.model.AuditOutcome;
 import biz.brumm.domain.model.GoalStatus;
+import biz.brumm.domain.model.RunBudgetKind;
 import biz.brumm.domain.model.Session;
 import biz.brumm.domain.model.SessionGoal;
 import biz.brumm.domain.model.Skill;
@@ -25,9 +29,11 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.argThat;
@@ -56,6 +62,9 @@ class ClawAgentServiceTest {
     @Mock
     private GoalService goalService;
 
+    @Mock
+    private AuditService auditService;
+
     private final PluginHookDispatcher pluginHooks = PluginHookDispatcher.noop();
 
     private SessionService sessionService() {
@@ -80,7 +89,29 @@ class ClawAgentServiceTest {
 
         assertThat(result.content()).isEqualTo("Antwort");
         assertThat(result.sessionId()).isEqualTo("ctx-1");
-        verify(aiProviderPort).execute(any(AgentCommand.class), contains("JClaw"), eq(8));
+        ArgumentCaptor<AgentCommand> captor = ArgumentCaptor.forClass(AgentCommand.class);
+        verify(aiProviderPort).execute(captor.capture(), contains("JClaw"), eq(8));
+        assertThat(captor.getValue().budget()).isNotNull();
+    }
+
+    @Test
+    void handlePropagatesRunBudgetAbortAndAuditsIt() {
+        ClawAgentService service = new ClawAgentService(aiProviderPort, new ClawAgentProperties(8, 10),
+                new SkillProperties("./skills", List.of()), skillProvider, sessionService(), pluginHooks,
+                goalService, auditService, RunBudgetProperties.defaults());
+        when(skillProvider.findAll()).thenReturn(List.of());
+        when(aiProviderPort.execute(any(AgentCommand.class), any(String.class), anyInt()))
+                .thenThrow(new RunBudgetExceededException(RunBudgetKind.TOKENS, 100, 120));
+
+        assertThatThrownBy(() -> service.handle(new AgentCommand("Aufgabe", null)))
+                .isInstanceOfSatisfying(RunBudgetExceededException.class, ex -> {
+                    assertThat(ex.kind()).isEqualTo(RunBudgetKind.TOKENS);
+                    assertThat(ex.limit()).isEqualTo(100);
+                    assertThat(ex.used()).isEqualTo(120);
+                });
+        verify(auditService).recordBestEffort(AuditEventTypes.AGENT_BUDGET_EXCEEDED, AuditOutcome.BLOCKED,
+                AuditService.SYSTEM_ACTOR, null, "run",
+                Map.of("budgetType", "TOKENS", "limit", "100", "used", "120"));
     }
 
     @Test

@@ -5,6 +5,7 @@ import biz.brumm.domain.model.AgentResponse;
 import biz.brumm.domain.model.AuditEventTypes;
 import biz.brumm.domain.model.AuditOutcome;
 import biz.brumm.domain.model.CompactionResult;
+import biz.brumm.domain.model.RunBudget;
 import biz.brumm.domain.model.HookResult;
 import biz.brumm.domain.model.TokenUsage;
 import biz.brumm.domain.model.ToolInvocation;
@@ -17,6 +18,9 @@ import biz.brumm.domain.service.AuditService;
 import biz.brumm.domain.service.CompactionService;
 import biz.brumm.domain.service.MemoryVaultService;
 import biz.brumm.domain.service.PromptInjectionGuard;
+import biz.brumm.domain.service.RunBudgetContext;
+import biz.brumm.domain.service.RunBudgetExceededException;
+import biz.brumm.config.RunBudgetProperties;
 import biz.brumm.infrastructure.adapter.out.plugin.NodeSidecarPluginRuntime;
 import biz.brumm.infrastructure.mcp.McpToolRegistry;
 import org.slf4j.Logger;
@@ -76,6 +80,7 @@ public class OllamaAiAdapter implements AiProviderPort {
     private final ModelCallRetry modelCallRetry;
     private final PromptInjectionGuard promptInjectionGuard;
     private final AuditService auditService;
+    private final RunBudgetProperties runBudgetProperties;
     /** Letzte gemessene Prompt-Größe je Konversation: die echte Token-Last für die Compaction. */
     private final Map<String, Integer> measuredPromptSizes = new ConcurrentHashMap<>();
     /** Namen der Werkzeuge, die dem Modell angeboten werden (nach Tool-Policy). */
@@ -105,6 +110,20 @@ public class OllamaAiAdapter implements AiProviderPort {
                 nodeSidecarPluginRuntimeProvider, modelCallRetry, promptInjectionGuard, null);
     }
 
+    public OllamaAiAdapter(ChatModel chatModel, ToolCallingManager toolCallingManager, List<AgentTool> tools,
+                           ObjectProvider<McpToolRegistry> mcpToolRegistry, ChatMemory chatMemory,
+                           ToolPolicy toolPolicy, ObjectProvider<HookCallback> hookCallbackProvider,
+                           ObjectProvider<CompactionService> compactionServiceProvider,
+                           ObjectProvider<MemoryVaultService> memoryVaultServiceProvider,
+                           ObjectProvider<NodeSidecarPluginRuntime> nodeSidecarPluginRuntimeProvider,
+                           ModelCallRetry modelCallRetry, PromptInjectionGuard promptInjectionGuard,
+                           AuditService auditService) {
+        this(chatModel, toolCallingManager, tools, mcpToolRegistry, chatMemory, toolPolicy,
+                hookCallbackProvider, compactionServiceProvider, memoryVaultServiceProvider,
+                nodeSidecarPluginRuntimeProvider, modelCallRetry, promptInjectionGuard, auditService,
+                RunBudgetProperties.defaults());
+    }
+
     @org.springframework.beans.factory.annotation.Autowired
     @SuppressWarnings({"deprecation", "java:S1874"})
     public OllamaAiAdapter(ChatModel chatModel, ToolCallingManager toolCallingManager, List<AgentTool> tools,
@@ -114,7 +133,7 @@ public class OllamaAiAdapter implements AiProviderPort {
                            ObjectProvider<MemoryVaultService> memoryVaultServiceProvider,
                            ObjectProvider<NodeSidecarPluginRuntime> nodeSidecarPluginRuntimeProvider,
                            ModelCallRetry modelCallRetry, PromptInjectionGuard promptInjectionGuard,
-                           AuditService auditService) {
+                           AuditService auditService, RunBudgetProperties runBudgetProperties) {
         this.chatModel = chatModel;
         this.toolCallingManager = toolCallingManager;
         this.chatMemory = chatMemory;
@@ -125,6 +144,8 @@ public class OllamaAiAdapter implements AiProviderPort {
         this.modelCallRetry = modelCallRetry;
         this.promptInjectionGuard = promptInjectionGuard;
         this.auditService = auditService;
+        this.runBudgetProperties = runBudgetProperties == null
+                ? RunBudgetProperties.defaults() : runBudgetProperties;
         List<ToolCallback> callbacks = new ArrayList<>(List.of(ToolCallbacks.from(tools.toArray())));
         McpToolRegistry mcpRegistry = mcpToolRegistry.getIfAvailable();
         if (mcpRegistry != null) {
@@ -134,7 +155,9 @@ public class OllamaAiAdapter implements AiProviderPort {
         if (pluginRuntime != null) {
             callbacks.addAll(pluginRuntime.toolCallbacks());
         }
-        this.toolCallbacks = filterByPolicy(callbacks, toolPolicy);
+        this.toolCallbacks = filterByPolicy(callbacks, toolPolicy).stream()
+                .map(callback -> (ToolCallback) new BudgetedToolCallback(callback))
+                .toList();
         this.availableToolNames = this.toolCallbacks.stream()
                 .map(callback -> callback.getToolDefinition().name())
                 .collect(Collectors.toUnmodifiableSet());
@@ -156,6 +179,9 @@ public class OllamaAiAdapter implements AiProviderPort {
 
     @Override
     public AgentResponse execute(AgentCommand command, String systemPrompt, int maxIterations) {
+        RunBudget budget = command.budget() == null ? runBudgetProperties.newBudget() : command.budget();
+        RunBudgetContext.Scope scope = RunBudgetContext.activate(budget);
+        try {
         if (promptInjectionGuard != null) {
             PromptInjectionGuard.CheckResult promptCheck =
                     promptInjectionGuard.check("prompt", command.prompt());
@@ -190,9 +216,11 @@ public class OllamaAiAdapter implements AiProviderPort {
                     log.info("Memory-Vault-Writer-Trigger vor Compaction: contextId={}, stored={}.",
                             command.contextId(), stored);
                 }
+                budget.beforeModelCall();
                 List<Message> historyToCompact = history;
                 CompactionResult result = modelCallRetry.call("Compaction",
                         () -> compactionService.compact(historyToCompact));
+                budget.afterModelCall(0);
                 log.info("Compaction angewendet: {} entfernt, {} behalten.",
                         result.messagesRemoved(), result.messagesRetained());
                 // Compacted Messages sind bereits als Text — als UserMessage rekonstruieren
@@ -222,10 +250,12 @@ public class OllamaAiAdapter implements AiProviderPort {
         int lastPromptTokens = 0;
 
         for (; iterations < maxIterations; iterations++) {
+            budget.beforeModelCall();
             Prompt currentPrompt = prompt;
             ChatResponse response = modelCallRetry.call("Ollama-Chat", () -> chatModel.call(currentPrompt));
             TokenUsage callUsage = usageOf(response);
             usage = usage.plus(callUsage);
+            budget.afterModelCall(callUsage.totalTokens());
             if (callUsage.promptTokens() > 0) {
                 lastPromptTokens = callUsage.promptTokens();
             }
@@ -288,6 +318,7 @@ public class OllamaAiAdapter implements AiProviderPort {
                 nextInstructions = executeAvailableToolCalls(prompt, response, assistantMessage, resultsById);
             }
 
+            budget.afterToolCall();
             recordToolInvocations(toolCalls, resultsById, toolInvocations, command.contextId());
 
             // Prompt-Injection-Schutz: Tool-Ergebnisse pruefen, bevor sie zurueck ans Modell gehen.
@@ -317,6 +348,12 @@ public class OllamaAiAdapter implements AiProviderPort {
 
         log.warn("Agent hat nach {} Iteration(en) keine finale Antwort geliefert.", maxIterations);
         throw new AgentLoopLimitExceededException(maxIterations);
+        } catch (RunBudgetExceededException e) {
+            log.warn("Agent-Lauf durch Lauf-Budget abgebrochen: {}", e.getMessage());
+            throw e;
+        } finally {
+            scope.close();
+        }
     }
 
     /**
