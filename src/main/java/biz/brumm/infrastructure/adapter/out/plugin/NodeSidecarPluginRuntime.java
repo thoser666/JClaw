@@ -63,6 +63,9 @@ import java.util.concurrent.ConcurrentHashMap;
 // macht die Wahl für statische Analyse (Sonar S6813) eindeutig und bevorzugt dabei die echte Runtime.
 @Primary
 @ConditionalOnProperty(prefix = "jclaw.agent.plugins.runtime", name = "enabled", havingValue = "true")
+// Die Bridge ist eine geteilte, langlebige Instanz dieses Runtime-Beans und wird in close() geschlossen,
+// nicht pro Aufruf in try-with-resources.
+@SuppressWarnings("resource")
 public class NodeSidecarPluginRuntime implements Closeable, PluginHookDispatcher {
 
     private static final Logger log = LoggerFactory.getLogger(NodeSidecarPluginRuntime.class);

@@ -67,6 +67,8 @@ public class MemoryVaultWatcher implements AutoCloseable {
         executor.submit(this::watchLoop);
     }
 
+    // watchService.poll(1, TimeUnit.SECONDS) blockiert; sleep ist reines Debounce nach einem Event.
+    @SuppressWarnings("BusyWait")
     private void watchLoop() {
         while (running.get()) {
             try {
@@ -123,7 +125,9 @@ public class MemoryVaultWatcher implements AutoCloseable {
         running.set(false);
         executor.shutdownNow();
         try {
-            executor.awaitTermination(2, TimeUnit.SECONDS);
+            if (!executor.awaitTermination(2, TimeUnit.SECONDS)) {
+                log.warn("Memory-Vault-Überwachung wurde nicht innerhalb von 2 s beendet.");
+            }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }

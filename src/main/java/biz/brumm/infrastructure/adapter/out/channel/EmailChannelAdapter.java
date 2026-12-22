@@ -299,7 +299,7 @@ public class EmailChannelAdapter implements ChannelAdapter {
                 handler.onMessage(inbound);
                 imapCommand(session, tag++, "UID STORE " + uid + " +FLAGS (\\Seen)");
             }
-            imapCommand(session, tag++, "LOGOUT");
+            imapCommand(session, tag, "LOGOUT");
         } finally {
             currentSession = null;
             session.close();

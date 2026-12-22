@@ -120,7 +120,8 @@ public class OpenAiCompatibleAiAdapter implements AiProviderPort {
                         .map(t -> (Message) new UserMessage(t)).toList();
             }
             for (Message m : history) {
-                messages.add(Map.of("role", roleOf(m), "content", m.getText()));
+                String text = m.getText();
+                messages.add(Map.of("role", roleOf(m), "content", text == null ? "" : text));
             }
         }
         messages.add(Map.of("role", "user", "content", command.prompt()));
@@ -212,7 +213,7 @@ public class OpenAiCompatibleAiAdapter implements AiProviderPort {
                         Map<String, Object> tm = new java.util.LinkedHashMap<>();
                         tm.put("role", "tool");
                         tm.put("tool_call_id", tid);
-                        tm.put("content", result == null ? "" : result);
+                        tm.put("content", result);
                         messages.add(tm);
                     }
                     continue;
@@ -227,7 +228,7 @@ public class OpenAiCompatibleAiAdapter implements AiProviderPort {
         }
         if (hasContext) {
             chatMemory.add(command.contextId(), new UserMessage(command.prompt()));
-            if (finalContent != null && !finalContent.isBlank()) {
+            if (!finalContent.isBlank()) {
                 chatMemory.add(command.contextId(), new org.springframework.ai.chat.messages.AssistantMessage(finalContent));
             }
             if (usage.promptTokens() > 0) {

@@ -123,10 +123,7 @@ public class BackupService {
                     if (e.isDirectory()) continue;
                     // Entry-Daten lesen, um Korruption zu erkennen
                     try (var is = zf.getInputStream(e)) {
-                        byte[] buf = new byte[4096];
-                        while (is.read(buf) != -1) {
-                            // konsumieren
-                        }
+                        is.transferTo(OutputStream.nullOutputStream());
                     }
                 }
                 return true;

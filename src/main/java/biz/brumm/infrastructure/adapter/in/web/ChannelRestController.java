@@ -48,7 +48,7 @@ private final ChannelService channelService;
     public ResponseEntity<Map<String, Object>> create(@RequestBody Map<String, Object> body) {
         String name = (String) body.get("name");
         String typeStr = (String) body.get("type");
-        Boolean enabled = body.get("enabled") instanceof Boolean b ? b : true;
+        boolean enabled = body.get("enabled") instanceof Boolean b ? b : true;
 
         if (name == null || name.isBlank()) {
             return ResponseEntity.badRequest().body(Map.of("error", "name ist erforderlich."));
@@ -78,7 +78,7 @@ private final ChannelService channelService;
     public ResponseEntity<Map<String, Object>> update(@PathVariable String id, @RequestBody Map<String, Object> body) {
         return channelService.findById(id).map(existing -> {
             String name = body.get("name") instanceof String s ? s : existing.name();
-            Boolean enabled = body.get("enabled") instanceof Boolean b ? b : existing.enabled();
+            boolean enabled = body.get("enabled") instanceof Boolean b ? b : existing.enabled();
 
             @SuppressWarnings("unchecked")
             Map<String, Object> config = body.get("config") instanceof Map m ? m : existing.config();

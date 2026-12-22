@@ -228,7 +228,7 @@ final class NostrCrypto {
         BigInteger xx = x.multiply(x).mod(FIELD_P);
         BigInteger y2 = xx.multiply(x).add(BigInteger.valueOf(7)).mod(FIELD_P);
         BigInteger y = y2.modPow(FIELD_P.add(BigInteger.ONE).divide(FOUR), FIELD_P);
-        if (!y.multiply(y).mod(FIELD_P).equals(y2)) {
+        if (y.multiply(y).mod(FIELD_P).compareTo(y2) != 0) {
             return null;
         }
         if (y.testBit(0)) {

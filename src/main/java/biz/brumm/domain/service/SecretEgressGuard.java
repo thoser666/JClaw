@@ -54,7 +54,7 @@ public class SecretEgressGuard {
         }
         String payload = payload(url, headers, body);
         for (String secret : credentialLeakGuard.knownSecrets()) {
-            if (payload == null || !payload.contains(secret)) {
+            if (!payload.contains(secret)) {
                 continue;
             }
             List<String> allowedHosts = allowedHosts(secret);

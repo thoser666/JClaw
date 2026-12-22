@@ -177,7 +177,7 @@ public class ClickClackChannelAdapter implements ChannelAdapter {
     public void stopReceiving(Channel channel) {
         ChannelIngressMonitor.IngressSession session = sessions.remove(channel.id());
         if (session != null) {
-            session.stop();
+            session.close();
             log.info("ClickClack-Empfang fuer Channel '{}' gestoppt.", channel.name());
         }
     }
