@@ -1,6 +1,7 @@
 package biz.brumm.infrastructure.adapter.out.ai;
 
 import biz.brumm.config.AiRetryProperties;
+import biz.brumm.domain.service.RunBudgetExceededException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
@@ -65,6 +66,9 @@ public class ModelCallRetry {
     }
 
     static boolean isRetryable(Exception e) {
+        if (e instanceof RunBudgetExceededException) {
+            return false;
+        }
         if (e instanceof ModelCallException modelCallException) {
             return modelCallException.retryable();
         }

@@ -1,12 +1,14 @@
 package biz.brumm.infrastructure.adapter.out.ai;
 
 import biz.brumm.config.OpenAiProperties;
+import biz.brumm.config.RunBudgetProperties;
 import biz.brumm.domain.model.AgentCommand;
 import biz.brumm.domain.model.AgentResponse;
 import biz.brumm.domain.model.AuditEventTypes;
 import biz.brumm.domain.model.AuditOutcome;
 import biz.brumm.domain.model.CompactionResult;
 import biz.brumm.domain.model.HookResult;
+import biz.brumm.domain.model.RunBudget;
 import biz.brumm.domain.model.TokenUsage;
 import biz.brumm.domain.model.ToolInvocation;
 import biz.brumm.domain.port.out.AgentTool;
@@ -17,6 +19,8 @@ import biz.brumm.domain.service.AuditService;
 import biz.brumm.domain.service.CompactionService;
 import biz.brumm.domain.service.MemoryVaultService;
 import biz.brumm.domain.service.PromptInjectionGuard;
+import biz.brumm.domain.service.RunBudgetContext;
+import biz.brumm.domain.service.RunBudgetExceededException;
 import biz.brumm.infrastructure.mcp.McpToolRegistry;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -73,6 +77,7 @@ public class OpenAiCompatibleAiAdapter implements AiProviderPort {
     private final ModelCallRetry modelCallRetry;
     private final PromptInjectionGuard promptInjectionGuard;
     private final AuditService auditService;
+    private final RunBudgetProperties runBudgetProperties;
     /** Letzte gemessene Prompt-Größe je Konversation (aus {@code usage.prompt_tokens}). */
     private final Map<String, Integer> measuredPromptSizes = new ConcurrentHashMap<>();
 
@@ -102,7 +107,6 @@ public class OpenAiCompatibleAiAdapter implements AiProviderPort {
                 promptInjectionGuard, null);
     }
 
-    @org.springframework.beans.factory.annotation.Autowired
     @SuppressWarnings({"deprecation", "java:S1874"})
     public OpenAiCompatibleAiAdapter(OpenAiProperties properties, List<AgentTool> tools,
                                      org.springframework.beans.factory.ObjectProvider<McpToolRegistry> mcpToolRegistry,
@@ -113,6 +117,22 @@ public class OpenAiCompatibleAiAdapter implements AiProviderPort {
                                      org.springframework.beans.factory.ObjectProvider<org.springframework.ai.chat.model.ChatModel> chatModelProvider,
                                      ModelCallRetry modelCallRetry, PromptInjectionGuard promptInjectionGuard,
                                      AuditService auditService) {
+        this(properties, tools, mcpToolRegistry, chatMemory, toolPolicy, hookCallbackProvider,
+                compactionServiceProvider, memoryVaultServiceProvider, chatModelProvider, modelCallRetry,
+                promptInjectionGuard, auditService, RunBudgetProperties.defaults());
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    @SuppressWarnings({"deprecation", "java:S1874"})
+    public OpenAiCompatibleAiAdapter(OpenAiProperties properties, List<AgentTool> tools,
+                                     org.springframework.beans.factory.ObjectProvider<McpToolRegistry> mcpToolRegistry,
+                                     ChatMemory chatMemory, ToolPolicy toolPolicy,
+                                     org.springframework.beans.factory.ObjectProvider<HookCallback> hookCallbackProvider,
+                                     org.springframework.beans.factory.ObjectProvider<CompactionService> compactionServiceProvider,
+                                     org.springframework.beans.factory.ObjectProvider<MemoryVaultService> memoryVaultServiceProvider,
+                                     org.springframework.beans.factory.ObjectProvider<org.springframework.ai.chat.model.ChatModel> chatModelProvider,
+                                     ModelCallRetry modelCallRetry, PromptInjectionGuard promptInjectionGuard,
+                                     AuditService auditService, RunBudgetProperties runBudgetProperties) {
         this.properties = properties;
         this.httpClient = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(30)).build();
         this.mapper = new ObjectMapper();
@@ -125,10 +145,14 @@ public class OpenAiCompatibleAiAdapter implements AiProviderPort {
         this.modelCallRetry = modelCallRetry;
         this.promptInjectionGuard = promptInjectionGuard;
         this.auditService = auditService;
+        this.runBudgetProperties = runBudgetProperties == null
+                ? RunBudgetProperties.defaults() : runBudgetProperties;
         List<ToolCallback> callbacks = new ArrayList<>(List.of(ToolCallbacks.from(tools.toArray())));
         McpToolRegistry mcpRegistry = mcpToolRegistry.getIfAvailable();
         if (mcpRegistry != null) callbacks.addAll(mcpRegistry.toolCallbacks());
-        this.toolCallbacks = filterByPolicy(callbacks, toolPolicy);
+        this.toolCallbacks = filterByPolicy(callbacks, toolPolicy).stream()
+                .map(callback -> (ToolCallback) new BudgetedToolCallback(callback))
+                .toList();
     }
 
     private List<ToolCallback> filterByPolicy(List<ToolCallback> callbacks, ToolPolicy toolPolicy) {
@@ -138,7 +162,11 @@ public class OpenAiCompatibleAiAdapter implements AiProviderPort {
     }
 
     @Override
+    @SuppressWarnings("java:S1141")
     public AgentResponse execute(AgentCommand command, String systemPrompt, int maxIterations) {
+        RunBudget budget = command.budget() == null ? runBudgetProperties.newBudget() : command.budget();
+        RunBudgetContext.Scope scope = RunBudgetContext.activate(budget);
+        try {
         if (promptInjectionGuard != null) {
             PromptInjectionGuard.CheckResult promptCheck =
                     promptInjectionGuard.check("prompt", command.prompt());
@@ -161,9 +189,11 @@ public class OpenAiCompatibleAiAdapter implements AiProviderPort {
                 if (memoryVaultService != null) {
                     memoryVaultService.syncConversation(command.contextId());
                 }
+                budget.beforeModelCall();
                 List<Message> historyToCompact = history;
                 CompactionResult result = modelCallRetry.call("Compaction",
                         () -> compactionService.compact(historyToCompact));
+                budget.afterModelCall(0);
                 history = result.compactedMessages().stream()
                         .map(t -> (Message) new UserMessage(t)).toList();
             }
@@ -179,6 +209,7 @@ public class OpenAiCompatibleAiAdapter implements AiProviderPort {
         String finalContent = "";
         for (int i = 0; i < maxIterations; i++) {
             iterations++;
+            budget.beforeModelCall();
             try {
                 ObjectNode req = mapper.createObjectNode();
                 req.put("model", properties.model());
@@ -217,10 +248,13 @@ public class OpenAiCompatibleAiAdapter implements AiProviderPort {
                 HttpResponse<String> response = modelCallRetry.call("OpenAI-Chat", () -> send(requestBody));
                 JsonNode root = mapper.readTree(response.body());
                 JsonNode usageNode = root.path("usage");
+                TokenUsage callUsage = TokenUsage.NONE;
                 if (usageNode.isObject()) {
-                    usage = usage.plus(new TokenUsage(usageNode.path("prompt_tokens").asInt(0),
-                            usageNode.path("completion_tokens").asInt(0)));
+                    callUsage = new TokenUsage(usageNode.path("prompt_tokens").asInt(0),
+                            usageNode.path("completion_tokens").asInt(0));
+                    usage = usage.plus(callUsage);
                 }
+                budget.afterModelCall(callUsage.totalTokens());
                 JsonNode choice = root.path("choices").get(0);
                 JsonNode msg = choice.path("message");
                 String content = msg.path("content").asText(null);
@@ -287,10 +321,13 @@ public class OpenAiCompatibleAiAdapter implements AiProviderPort {
                     if (blockedByInjection) {
                         break;
                     }
+                    budget.afterToolCall();
                     continue;
                 }
                 finalContent = content == null ? "" : content;
                 break;
+            } catch (RunBudgetExceededException e) {
+                throw e;
             } catch (Exception e) {
                 log.error("OpenAI-Adapter Fehler: {}", e.getMessage());
                 finalContent = "Fehler: " + e.getMessage();
@@ -312,6 +349,9 @@ public class OpenAiCompatibleAiAdapter implements AiProviderPort {
         }
         return new AgentResponse(finalContent, java.time.Instant.now(), invocations, iterations, command.contextId(),
                 usage);
+        } finally {
+            scope.close();
+        }
     }
 
     /** Führt {@code before_tool_call} für den ganzen Batch aus; true, sobald ein Hook blockiert. */
@@ -343,19 +383,42 @@ public class OpenAiCompatibleAiAdapter implements AiProviderPort {
     }
 
     private HttpResponse<String> send(String body) throws IOException, InterruptedException {
+        RunBudget budget = RunBudgetContext.current();
+        Duration timeout = Duration.ofSeconds(120);
+        if (budget != null) {
+            budget.checkDuration();
+            long remaining = budget.remainingDurationNanos();
+            if (remaining != Long.MAX_VALUE) {
+                if (remaining <= 0) {
+                    budget.timeLimitExceeded();
+                }
+                Duration remainingTimeout = Duration.ofNanos(remaining);
+                if (remainingTimeout.compareTo(timeout) < 0) {
+                    timeout = remainingTimeout;
+                }
+            }
+        }
         HttpRequest request = HttpRequest.newBuilder()
                 .uri(URI.create(properties.baseUrl() + "/v1/chat/completions"))
                 .header("Content-Type", "application/json")
                 .header("Authorization", "Bearer " + properties.apiKey())
                 .POST(HttpRequest.BodyPublishers.ofString(body))
-                .timeout(Duration.ofSeconds(120))
+                .timeout(timeout)
                 .build();
-        HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
-        if (response.statusCode() >= 400) {
-            boolean retryable = response.statusCode() == 429 || response.statusCode() >= 500;
-            throw new ModelCallException("OpenAI HTTP " + response.statusCode() + ": " + response.body(), retryable);
+        try {
+            HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+            if (response.statusCode() >= 400) {
+                boolean retryable = response.statusCode() == 429 || response.statusCode() >= 500;
+                throw new ModelCallException("OpenAI HTTP " + response.statusCode() + ": " + response.body(),
+                        retryable);
+            }
+            return response;
+        } catch (IOException e) {
+            if (budget != null) {
+                budget.checkDuration();
+            }
+            throw e;
         }
-        return response;
     }
 
     private String executeTool(String name, String args) {
@@ -363,6 +426,8 @@ public class OpenAiCompatibleAiAdapter implements AiProviderPort {
             if (cb.getToolDefinition().name().equals(name)) {
                 try {
                     return cb.call(args);
+                } catch (RunBudgetExceededException e) {
+                    throw e;
                 } catch (Exception e) {
                     return "Fehler: " + e.getMessage();
                 }

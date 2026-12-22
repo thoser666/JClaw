@@ -2,8 +2,11 @@ package biz.brumm.infrastructure.adapter.out.ai.tool;
 
 import biz.brumm.domain.model.AgentCommand;
 import biz.brumm.domain.model.AgentResponse;
+import biz.brumm.domain.model.RunBudget;
 import biz.brumm.domain.port.out.AgentTool;
 import biz.brumm.domain.port.out.AiProviderPort;
+import biz.brumm.domain.service.RunBudgetContext;
+import biz.brumm.domain.service.RunBudgetExceededException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.ai.tool.annotation.Tool;
@@ -46,18 +49,24 @@ public class SpawnAgentTool implements AgentTool {
             return msg;
         }
 
+        RunBudget budget = RunBudgetContext.current();
         try {
+            if (budget != null) {
+                budget.beforeSubAgentStart();
+            }
             DEPTH.set(currentDepth + 1);
             log.info("Sub-Agent gestartet (Tiefe {}/{}): prompt='{}', contextId='{}'",
                     currentDepth + 1, maxDepth, truncate(prompt, 80), contextId);
 
             AgentCommand command = new AgentCommand(prompt,
-                    (contextId != null && !contextId.isBlank()) ? contextId : null);
+                    (contextId != null && !contextId.isBlank()) ? contextId : null, budget);
             AgentResponse response = aiProviderPort.execute(command, buildSubAgentPrompt(), maxDepth);
 
             log.info("Sub-Agent beendet (Tiefe {}): {} Iteration(en), {} Tool-Aufruf(e).",
                     currentDepth + 1, response.iterations(), response.toolInvocations().size());
             return response.content();
+        } catch (RunBudgetExceededException e) {
+            throw new RunBudgetExceededException(e, "Sub-Agent");
         } catch (Exception e) {
             log.error("Sub-Agent fehlgeschlagen (Tiefe {}): {}", currentDepth + 1, e.getMessage());
             return "Fehler beim Sub-Agenten: " + e.getMessage();
