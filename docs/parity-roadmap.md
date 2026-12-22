@@ -1,6 +1,8 @@
 # JClaw → OpenClaw-Parität: Roadmap
 
-Stand: 2026-09-02 · Basis: `docs/openclaw-compat.md` (Formatanalyse) · Referenz-Version: OpenClaw **2026.12.6** (zuletzt geprüft laut `.github/state/openclaw-last-checked.txt`) · Ziel: **100 % Parität** zu OpenClaw.
+Stand: 2026-12-22 · Basis: `docs/openclaw-compat.md` (Formatanalyse) · Referenz-Version: OpenClaw **2026.12.17** (zuletzt geprüft laut `.github/state/openclaw-last-checked.txt`) · Ziel: **100 % Parität** zu OpenClaw.
+
+> **Triage #39 (2026-12-22):** `2026.12.18` existiert nur als Beta (`v2026.12.18-beta.1` bis `-beta.3`). Geprüft wurde die stabile Linie von `2026.12.7` bis `2026.12.17`; die neuen Funktionen stehen als P4-18 bis P4-34 in Thema J.
 
 > **Automatischer Versions-Monitor:** Seit 2026-09-04 überwacht der GitHub-Workflow `.github/workflows/openclaw-monitor.yml` wöchentlich neue OpenClaw-Versionen und Community-Feature-Requests und legt bei Neuigkeiten ein Triage-Issue an (Release-/Community-Scan + Vision-Checkliste). Die zuletzt geprüfte Version liegt in `.github/state/openclaw-last-checked.txt`. Die manuelle "Referenz-Version"-Zeile oben wird über diesen Check aktuell gehalten (der erste Lauf erkennt z. B. die seit August neuere OpenClaw-Linie **2026.9.x**).
 
@@ -136,6 +138,30 @@ Semantisches Memory und Skill-Ops abseits des Kern-Loaders.
 | P4-05 | Paritäts-Testsuite | **Neu:** **Paritäts-Testsuite umgesetzt (hermetisches Binding, Spiegel-Test 856-867 grün)** — `biz.brumm.conformity`: API-Surface 1:1-Abgleich (`ApiSurfaceConformityTest`, `RequestMappingHandlerMapping`-Introspection gegen den API-Contract, 51 dokumentierte Endpoints (Stand P4-05; P4-06 erweitert auf 60), keine undokumentierten Routen), Konfig-Konformität gegen OpenClaw-Referenz (`fixtures/config/openclaw-reference.json5`; legitime OpenClaw-Sektionen `channels`/`security`/`auth`/`memory`/`compaction`/`background`/`config` werden akzeptiert, Unbekanntes bleibt strikt), Guardrail-Deny-by-Default-Gate (Beans verdrahtet; Feature-Schalter und Policy-Listen aus), Tool-Schema-Wohlgeformtheit (exakt das `ToolCallbacks`-Muster des `OllamaAiAdapter`; `calculate`/`getCurrentDateTime` immer exponiert) | 🟡 | ✅ |
 | P4-06 | Skill Workshop | **Neu:** **Skill-Workshop umgesetzt (hermetisches Binding, Spiegel-Test 868-920 grün)** — `skills.workshop.*`-Control-Plane: Skill-Vorschläge (`SkillProposal` mit `proposalId <slug>-<seq>`, Typ CREATE/UPDATE, Lebenszyklus PENDING→APPLIED/REJECTED/QUARANTINED/STALE), No-Clobber für CREATE, Ziel-Hash-Bindung für UPDATE (STALE bei Ziel-Änderung vor apply), `maxPending`-Deckel (PENDING + QUARANTINED, OpenClaw-Default 50), `maxSkillBytes` (Default 40000), `approvalPolicy: "pending"`-Gate (agent-initiierte Lifecycle-Aktionen → APPROVAL_REQUIRED 403; REST = Operator-Freigabe), `autonomous.enabled` (Default aus), REST-Spiegel unter `/api/v1/skills/workshop` (9 Endpoints): config, propose-create, propose-update, list, inspect, revise, apply, reject, quarantine; H2-Persistenz (`skill_proposal`) + `FileSystemSkillWorkshopWriter` (AgentSkills-Format, `FileSystemSkillProvider`-kompatibel); Config-Konformitäts-Fixture um `skills.workshop.*` erweitert; API-Surface 51→60 Endpoints | 🟢 | ✅ |
 
+## Thema J — OpenClaw 2026.12.x (Triage #39)
+
+Neue Funktionen aus den stabilen Releases **2026.12.7 bis 2026.12.17** (Triage von Issue #39). Reine Fehlerbehebungen und Modelllisten sind nicht als P-Items erfasst. `2026.12.18` ist nur als Beta erschienen und wird nicht als stabile Parität gezählt.
+
+| ID | Baustein | Beschreibung | Priorität | Status |
+|---|---|---|---|---|
+| P4-18 | Session-Verlaufssuche | Suche über vergangene Sessions nach Befehlen, Fehlern und Dateiaktivitäten statt manuellem Durchscrollen des Transkripts (2026.12.9, OpenClaw #212668) | 🟡 | ⬜ |
+| P4-19 | MCP-Elicitation | MCP-Tool darf zusätzliche Eingaben anfordern; JClaw zeigt ein Eingabeformular und übermittelt die Antwort an den Server (2026.12.9, OpenClaw #216486/#216478) | 🟢 | ⬜ |
+| P4-20 | Tool-Suche mit Budget | Tools werden nur nach Bedarf in das Modell-Schema geladen; markierte Tools teilen sich ein gemeinsames Budget (2026.12.9, OpenClaw #212640/#212765/#212638) | 🟡 | ⬜ |
+| P4-21 | Idle-Compaction | Kontext-Kompression bei Inaktivität mit vorherigem Memory-Flush; in OpenClaw seit 2026.12.12 für geeignete Chats Standard (2026.12.9, #214604; 2026.12.12, #217081) | 🟢 | ⬜ |
+| P4-22 | Shared Chats | Eingeladene Teilnehmer in gemeinsamen Chats; sie sehen Session-Tools und Ablehnungsgründe sowie wartende Sub-Agent-Approvals (2026.12.9 #211674/#201391; 2026.12.15 #218337/#222488) | 🟢 | ⬜ |
+| P4-23 | Knowledge-Quellen | Notion-Seiten als Wissensquelle einlesen und in bereitgestellten Gesprächsdateien suchen, wenn Knowledge keinen Treffer findet (2026.12.12, OpenClaw #214877/#215415) | 🟢 | ⬜ |
+| P4-24 | Automationen in der Control-UI | Cron-/Automationen in der Seitenleiste verwalten, ungelesene Ergebnisse anzeigen und Erinnerungen in der lokalen Zeit des Senders ausführen (2026.12.9 #212014 etc.; 2026.12.12 #213824) | 🟢 | ⬜ |
+| P4-25 | Delegation mit Worker-Rechten | Vertrauenswürdiger Agent startet unabhängige Worker-Chats; Worker nutzen eigene Tool-Limits statt der Allowlist des Anfragers (2026.12.15, OpenClaw #218777/#218452) | 🟡 | ⬜ |
+| P4-26 | Test-Erinnerung bei unbeaufsichtigten Läufen | Agent erhält vor dem Abschluss eine Erinnerung, wenn er Dateien geändert, aber nicht getestet hat (2026.12.15, OpenClaw #222542) | 🟢 | ⬜ |
+| P4-27 | Run-History mit Speicherbudget | Trajektorien speichern, ein Speicherbudget in Bytes setzen und abgeschlossene Trajektorien vor der Retention-Löschung archivieren (2026.12.15, OpenClaw #218295/#218329) | 🟢 | ⬜ |
+| P4-28 | Lokaler Modell-Download | Lokales Modell über llmman oder Ollama aus den Einstellungen auf dem Gateway-Host herunterladen (2026.12.15, OpenClaw #212713) | 🟢 | ⬜ |
+| P4-29 | Gateway-Diagnose | Debug-Report, Update-Historie und Timing-Aufschlüsselung erzeugen sowie Heap-Snapshot und Worker-Threads je Rolle auslesen (2026.12.9 #212472/#200274/#214206; 2026.12.15 #218442/#221124) | 🟢 | ⬜ |
+| P4-30 | Crash-Recovery und idempotente Automationen | Unterbrochene Turns und Automationsläufe nach einem Gateway-Neustart fortsetzen oder wiedererkennen, ohne Arbeit doppelt auszuführen (2026.12.9 #215782; 2026.12.15 #217821; 2026.12.16 #226189; 2026.12.17 #227449) | 🟡 | ⬜ |
+| P4-31 | Rechte-Vererbung für Hintergrundarbeit | Gespeicherte Automationen, CLI-Skripte und abgetrennte Automations behalten Rechte, Sandbox-Rolle und Kommunikationsgrenzen des Anfragenden (2026.12.9 #215308/#216080/#216180; 2026.12.17 #227418/#226099) | 🔴 | ⬜ |
+| P4-32 | Provider-Fallback mit Tool-Ergebnissen | Bei Quota-Ende auf ein kompatibles Modell wechseln und aufgezeichnete Tool-Ergebnisse weiterverwenden, ohne abgeschlossene Arbeit zu wiederholen (2026.12.17, OpenClaw #227712) | 🟡 | ⬜ |
+| P4-33 | OpenTelemetry-Logs und Redaktionsmuster | OpenTelemetry-Logs ohne Sender-IDs und Session-Keys bei ausgeschalteter Content-Erfassung; benutzerdefinierte Redaktionsmuster ergänzen die eingebaute Maskierung (2026.12.13 #218066; 2026.12.17 #228814/#228769) | 🟢 | ⬜ |
+| P4-34 | Secret-Hosts bearbeiten | Erlaubte Hosts eines geschützten Secrets ändern, ohne den Wert neu einzugeben (2026.12.15, OpenClaw #219357; Erweiterung von P4-09) | 🟢 | ⬜ |
+
 ---
 
 ## Release-Plan
@@ -150,6 +176,7 @@ Die Bausteine werden nicht einzeln, sondern in Versionen mit einem in sich gesch
 | **0.4.0** | Channels | P3-06 Weitere Channels (IRC ✅, Email ✅, Mattermost ✅, Google Chat ✅, Feishu ✅, Synology Chat ✅, X ✅, ClickClack ✅, Buzz (Nostr) ✅), P3-07 Media-Message-Support, P3-08 Ingress-Monitor ✅, ~~P2-05~~ ✅ Control-UI | Nutzbares Multi-Plattform-Produkt |
 | **0.5.0** | Automations & Memory | P4-07 Goals & Queues, P4-08 Background-Sessions, P4-02 Wissen-Memory, P4-10 Backup & Restore | Zeit-/eventgetriebene Agent-Ausführung + Wissensspeicher |
 | **0.6.0** | Browser, Talk & Voice | P4-11 Browser-Steuerung, P4-12 Computer Use, P4-13 Talk, P4-14 Voice Calls & TTS-Personas | OpenClaw-2026.8.x-Features für Realtime & Desktop-Steuerung |
+| **0.7.0** | OpenClaw 2026.12.x | P4-18–P4-34 (Triage #39) | Parität mit der Dezember-Linie 2026.12.7–2026.12.17 |
 | **1.0.0** | 100 % Parität | ~~P1-11~~ ✅ Hooks, ~~P1-10~~ ✅ Compaction, P4-03 Media-Provider, ~~P4-05 Paritäts-Testsuite~~ ✅, ~~P4-06 Skill Workshop~~ ✅, P4-01 Plugin-Laufzeit | Feature-Parität, erste stabile Version |
 
 Anmerkungen:
@@ -243,4 +270,4 @@ Ein Baustein gilt als paritätisch, wenn:
 2. **P4-01** Node-Sidecar-Plugin-Laufzeit — Runtime-Slice umgesetzt (🔵, **in Arbeit**): `plugin-sidecar.js` registriert Tools/Commands/Hooks zur Laufzeit (`definePluginEntry`/`defineChannelPluginEntry`, `before_tool_call`/`after_tool_call`), `NodeSidecarPluginRuntime` + `EntryPointResolver` laden Bundles per `package.json`→`main`/Fallbacks. Gegen den aktuellen Plugin-SDK-Stand (Subpath-Imports, moderne Hook-Stages) bauen; Voll-Hook-Katalog als Registrierungs-API über `plugin.callHook` (P-4-01-Folgearbeit) sowie Channel-Runtime und Spring-AI-Tool-Schema-Binding umgesetzt; dazu **P4-09** Security-Maßnahmen.
 3. **P4-07/P4-08** Automations-Erweiterungen aus OpenClaw 2026.8.x (Goals & Queues, Background-Sessions).
 4. **P4-11–P4-14** Browser-/Talk-/Voice-Features — Referenz OpenClaw 2026.8.2 (Browser-Steuerung ohne Gateway, Realtime-Talk, TTS-Personas).
-5. **Versions-Monitor-Triage:** Vom wöchentlichen OpenClaw-Monitor erzeugte Issues regelmäßig durchgehen (neue Stable-Linie **2026.9.x**, neue Features/Community-Wünsche) und gegen die oben stehenden Referenz-Versionen + P-Items aktualisieren — siehe README "OpenClaw-Versionsmonitor".
+5. **Versions-Monitor-Triage:** Vom wöchentlichen OpenClaw-Monitor erzeugte Issues regelmäßig durchgehen (neue Stable-Linie **2026.12.x**, neue Features/Community-Wünsche) und gegen die oben stehenden Referenz-Versionen + P-Items aktualisieren — siehe README "OpenClaw-Versionsmonitor".
