@@ -71,6 +71,17 @@ class FileSystemSkillWorkshopWriterTest {
     }
 
     @Test
+    void writeWrapsFilesystemErrorsAsIllegalState() throws IOException {
+        Path blocked = tempDir.resolve("blocked");
+        Files.writeString(blocked, "Datei statt Verzeichnis");
+        FileSystemSkillWorkshopWriter writer = new FileSystemSkillWorkshopWriter(
+                new SkillProperties(blocked.toString(), List.of()));
+
+        assertThatThrownBy(() -> writer.write(new Skill("qa-check", "QA", "Body", null)))
+                .isInstanceOf(IllegalStateException.class);
+    }
+
+    @Test
     void emptySkillDirectoryIsReportedAsMissing() throws IOException {
         Files.createDirectories(tempDir.resolve("empty-skill"));
 

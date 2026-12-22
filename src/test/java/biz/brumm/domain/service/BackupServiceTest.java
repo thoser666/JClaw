@@ -81,6 +81,7 @@ class BackupServiceTest {
             zos.closeEntry();
         }
         assertThat(service.verifyBackup(archive)).isTrue();
+        assertThat(service.verifyBackup(updated)).isTrue();
 
         service.restoreBackup(updated, Path.of("nested/target"));
 
