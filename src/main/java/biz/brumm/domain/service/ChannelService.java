@@ -112,8 +112,7 @@ public class ChannelService {
         ChannelMessage outbound = ChannelMessage.outbound(channel.id(), sanitized, threadId, sessionId);
         ChannelMessage sent = adapter.send(channel, outbound);
         channelStore.saveMessage(sent);
-        log.info("Nachricht an '{}' gesendet: {}", channel.name(),
-                sanitized.length() > 50 ? sanitized.substring(0, 50) + "..." : sanitized);
+        log.info("Nachricht an '{}' gesendet.", channel.name());
 
         // message_sent (OpenClaw): beobachtet nach erfolgreichem Versand
         pluginHooks.dispatch("message_sent",
@@ -205,9 +204,7 @@ public class ChannelService {
             }
         }
         channelStore.saveMessage(message);
-        String preview = credentialLeakGuard.redact(message.content());
-        log.info("Eingehende Nachricht auf '{}': {}", message.channelId(),
-                preview.length() > 50 ? preview.substring(0, 50) + "..." : preview);
+        log.info("Eingehende Nachricht auf '{}' empfangen.", message.channelId());
         return true;
     }
 

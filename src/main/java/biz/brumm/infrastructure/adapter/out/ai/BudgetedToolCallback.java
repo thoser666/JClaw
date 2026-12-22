@@ -1,6 +1,7 @@
 package biz.brumm.infrastructure.adapter.out.ai;
 
 import biz.brumm.domain.model.RunBudget;
+import biz.brumm.domain.port.out.TelemetryPort;
 import biz.brumm.domain.service.RunBudgetContext;
 import biz.brumm.domain.service.RunBudgetExceededException;
 import org.springframework.ai.chat.model.ToolContext;
@@ -8,6 +9,8 @@ import org.springframework.ai.tool.ToolCallback;
 import org.springframework.ai.tool.definition.ToolDefinition;
 import org.springframework.ai.tool.metadata.ToolMetadata;
 
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.concurrent.Callable;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -16,12 +19,23 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * Umhuellt jeden Tool-Callback mit der Pruefung des aktiven {@link RunBudget}.
+ * Umhuellt jeden Tool-Callback mit der Pruefung des aktiven {@link RunBudget}
+ * und einem Telemetrie-Span fuer jeden Tool-Aufruf.
  * <p>
  * Vor dem Aufruf wird genau ein Tool-Aufruf reserviert. Bei Zeitueberschreitung unterbricht
  * ein Watchdog den laufenden Aufruf nach Moeglichkeit (best effort) per Thread-Interrupt.
  */
 final class BudgetedToolCallback implements ToolCallback {
+
+    private static final String ATTR_OUTCOME = "outcome";
+    private static final String ATTR_TOOL = "tool";
+    private static final String ATTR_DURATION = "duration.ms";
+    private static final String CONTENT_ARGUMENTS = "content.tool.arguments";
+    private static final String CONTENT_RESULT = "content.tool.result";
+    private static final String EVENT_TOOL_CALL = "tool.call";
+    private static final String SUCCESS = "success";
+    private static final String ERROR = "error";
+    private static final String BUDGET = "budget";
 
     private static final ScheduledExecutorService WATCHDOG = Executors.newSingleThreadScheduledExecutor(runnable -> {
         Thread thread = new Thread(runnable, "run-budget-watchdog");
@@ -30,9 +44,15 @@ final class BudgetedToolCallback implements ToolCallback {
     });
 
     private final ToolCallback delegate;
+    private final TelemetryPort telemetry;
 
     BudgetedToolCallback(ToolCallback delegate) {
+        this(delegate, TelemetryPort.noop());
+    }
+
+    BudgetedToolCallback(ToolCallback delegate, TelemetryPort telemetry) {
         this.delegate = delegate;
+        this.telemetry = telemetry == null ? TelemetryPort.noop() : telemetry;
     }
 
     @Override
@@ -47,48 +67,79 @@ final class BudgetedToolCallback implements ToolCallback {
 
     @Override
     public String call(String toolInput) {
-        return callWithBudget(() -> delegate.call(toolInput));
+        return callWithBudget(toolInput, () -> delegate.call(toolInput));
     }
 
     @Override
     public String call(String toolInput, ToolContext toolContext) {
-        return callWithBudget(() -> delegate.call(toolInput, toolContext));
+        return callWithBudget(toolInput, () -> delegate.call(toolInput, toolContext));
     }
 
-    private String callWithBudget(Callable<String> action) {
+    private String callWithBudget(String toolInput, Callable<String> action) {
+        String toolName = delegate.getToolDefinition().name();
+        long start = System.nanoTime();
+        TelemetryPort.SpanHandle span = telemetry.startToolCall(toolName);
+        String outcome = SUCCESS;
+        String resultValue = null;
         RunBudget budget = RunBudgetContext.current();
-        if (budget == null) {
-            return callUnchecked(action);
-        }
-        budget.beforeToolCall();
-        Watchdog watchdog = Watchdog.start(budget, Thread.currentThread());
+        Watchdog watchdog = null;
         try {
+            if (budget != null) {
+                budget.beforeToolCall();
+                watchdog = Watchdog.start(budget, Thread.currentThread());
+            }
             String result = action.call();
-            budget.afterToolCall();
+            if (budget != null) {
+                budget.afterToolCall();
+            }
+            resultValue = result;
             return result;
         } catch (RunBudgetExceededException e) {
+            outcome = BUDGET;
+            span.setError(e);
             throw e;
         } catch (Exception e) {
-            if (watchdog.fired()) {
+            if (watchdog != null && watchdog.fired()) {
+                outcome = BUDGET;
+                span.setError(null);
                 budget.timeLimitExceeded();
+            } else {
+                outcome = ERROR;
+                span.setError(e);
             }
-            budget.afterToolCall();
+            if (budget != null) {
+                budget.afterToolCall();
+            }
             if (e instanceof RuntimeException runtimeException) {
                 throw runtimeException;
             }
             throw new IllegalStateException("Tool-Aufruf fehlgeschlagen: " + e.getMessage(), e);
         } finally {
-            watchdog.close();
-        }
-    }
-
-    private static String callUnchecked(Callable<String> action) {
-        try {
-            return action.call();
-        } catch (RuntimeException runtimeException) {
-            throw runtimeException;
-        } catch (Exception e) {
-            throw new IllegalStateException("Tool-Aufruf fehlgeschlagen: " + e.getMessage(), e);
+            if (watchdog != null) {
+                watchdog.close();
+            }
+            long elapsed = System.nanoTime() - start;
+            span.setAttribute(ATTR_OUTCOME, outcome);
+            span.setContent(CONTENT_ARGUMENTS, toolInput);
+            if (resultValue != null) {
+                span.setContent(CONTENT_RESULT, resultValue);
+            }
+            telemetry.recordToolCall(toolName, outcome, elapsed);
+            Map<String, Object> attrs = new LinkedHashMap<>();
+            attrs.put(ATTR_TOOL, toolName);
+            attrs.put(ATTR_OUTCOME, outcome);
+            attrs.put(ATTR_DURATION, elapsed / 1_000_000.0);
+            Map<String, String> content = new LinkedHashMap<>();
+            if (toolInput != null) {
+                content.put(CONTENT_ARGUMENTS, toolInput);
+            }
+            if (resultValue != null) {
+                content.put(CONTENT_RESULT, resultValue);
+            }
+            TelemetryPort.LogLevel level = SUCCESS.equals(outcome)
+                    ? TelemetryPort.LogLevel.INFO : TelemetryPort.LogLevel.WARN;
+            telemetry.logEvent(level, EVENT_TOOL_CALL, attrs, content);
+            span.end();
         }
     }
 

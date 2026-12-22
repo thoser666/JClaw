@@ -14,6 +14,7 @@ import biz.brumm.domain.model.ToolInvocation;
 import biz.brumm.domain.port.out.AgentTool;
 import biz.brumm.domain.port.out.AiProviderPort;
 import biz.brumm.domain.port.out.HookCallback;
+import biz.brumm.domain.port.out.TelemetryPort;
 import biz.brumm.domain.port.out.ToolPolicy;
 import biz.brumm.domain.service.AuditService;
 import biz.brumm.domain.service.CompactionService;
@@ -78,6 +79,7 @@ public class OpenAiCompatibleAiAdapter implements AiProviderPort {
     private final PromptInjectionGuard promptInjectionGuard;
     private final AuditService auditService;
     private final RunBudgetProperties runBudgetProperties;
+    private final TelemetryPort telemetry;
     /** Letzte gemessene Prompt-Größe je Konversation (aus {@code usage.prompt_tokens}). */
     private final Map<String, Integer> measuredPromptSizes = new ConcurrentHashMap<>();
 
@@ -122,7 +124,6 @@ public class OpenAiCompatibleAiAdapter implements AiProviderPort {
                 promptInjectionGuard, auditService, RunBudgetProperties.defaults());
     }
 
-    @org.springframework.beans.factory.annotation.Autowired
     @SuppressWarnings({"deprecation", "java:S1874"})
     public OpenAiCompatibleAiAdapter(OpenAiProperties properties, List<AgentTool> tools,
                                      org.springframework.beans.factory.ObjectProvider<McpToolRegistry> mcpToolRegistry,
@@ -133,6 +134,23 @@ public class OpenAiCompatibleAiAdapter implements AiProviderPort {
                                      org.springframework.beans.factory.ObjectProvider<org.springframework.ai.chat.model.ChatModel> chatModelProvider,
                                      ModelCallRetry modelCallRetry, PromptInjectionGuard promptInjectionGuard,
                                      AuditService auditService, RunBudgetProperties runBudgetProperties) {
+        this(properties, tools, mcpToolRegistry, chatMemory, toolPolicy, hookCallbackProvider,
+                compactionServiceProvider, memoryVaultServiceProvider, chatModelProvider, modelCallRetry,
+                promptInjectionGuard, auditService, runBudgetProperties, TelemetryPort.noop());
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    @SuppressWarnings({"deprecation", "java:S1874"})
+    public OpenAiCompatibleAiAdapter(OpenAiProperties properties, List<AgentTool> tools,
+                                     org.springframework.beans.factory.ObjectProvider<McpToolRegistry> mcpToolRegistry,
+                                     ChatMemory chatMemory, ToolPolicy toolPolicy,
+                                     org.springframework.beans.factory.ObjectProvider<HookCallback> hookCallbackProvider,
+                                     org.springframework.beans.factory.ObjectProvider<CompactionService> compactionServiceProvider,
+                                     org.springframework.beans.factory.ObjectProvider<MemoryVaultService> memoryVaultServiceProvider,
+                                     org.springframework.beans.factory.ObjectProvider<org.springframework.ai.chat.model.ChatModel> chatModelProvider,
+                                     ModelCallRetry modelCallRetry, PromptInjectionGuard promptInjectionGuard,
+                                     AuditService auditService, RunBudgetProperties runBudgetProperties,
+                                     TelemetryPort telemetry) {
         this.properties = properties;
         this.httpClient = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(30)).build();
         this.mapper = new ObjectMapper();
@@ -147,11 +165,12 @@ public class OpenAiCompatibleAiAdapter implements AiProviderPort {
         this.auditService = auditService;
         this.runBudgetProperties = runBudgetProperties == null
                 ? RunBudgetProperties.defaults() : runBudgetProperties;
+        this.telemetry = telemetry == null ? TelemetryPort.noop() : telemetry;
         List<ToolCallback> callbacks = new ArrayList<>(List.of(ToolCallbacks.from(tools.toArray())));
         McpToolRegistry mcpRegistry = mcpToolRegistry.getIfAvailable();
         if (mcpRegistry != null) callbacks.addAll(mcpRegistry.toolCallbacks());
         this.toolCallbacks = filterByPolicy(callbacks, toolPolicy).stream()
-                .map(callback -> (ToolCallback) new BudgetedToolCallback(callback))
+                .map(callback -> (ToolCallback) new BudgetedToolCallback(callback, this.telemetry))
                 .toList();
     }
 
@@ -191,8 +210,9 @@ public class OpenAiCompatibleAiAdapter implements AiProviderPort {
                 }
                 budget.beforeModelCall();
                 List<Message> historyToCompact = history;
-                CompactionResult result = modelCallRetry.call("Compaction",
-                        () -> compactionService.compact(historyToCompact));
+                CompactionResult result = ModelCallTelemetry.call(telemetry, "openai",
+                        () -> modelCallRetry.call("Compaction", () -> compactionService.compact(historyToCompact)),
+                        compaction -> TokenUsage.NONE);
                 budget.afterModelCall(0);
                 history = result.compactedMessages().stream()
                         .map(t -> (Message) new UserMessage(t)).toList();
@@ -245,15 +265,17 @@ public class OpenAiCompatibleAiAdapter implements AiProviderPort {
                 String requestBody = mapper.writeValueAsString(req);
                 // Kurze Aussetzer des Endpunkts wiederholen: 5xx und 429 sind voruebergehend,
                 // 4xx (falscher Schluessel, ungueltige Anfrage) nicht.
-                HttpResponse<String> response = modelCallRetry.call("OpenAI-Chat", () -> send(requestBody));
-                JsonNode root = mapper.readTree(response.body());
-                JsonNode usageNode = root.path("usage");
-                TokenUsage callUsage = TokenUsage.NONE;
-                if (usageNode.isObject()) {
-                    callUsage = new TokenUsage(usageNode.path("prompt_tokens").asInt(0),
-                            usageNode.path("completion_tokens").asInt(0));
-                    usage = usage.plus(callUsage);
-                }
+                OpenAiModelResult modelResult = ModelCallTelemetry.call(telemetry, "openai",
+                        () -> {
+                            HttpResponse<String> response = modelCallRetry.call("OpenAI-Chat",
+                                    () -> send(requestBody));
+                            JsonNode parsed = mapper.readTree(response.body());
+                            return new OpenAiModelResult(parsed, parseUsage(parsed));
+                        },
+                        OpenAiModelResult::usage);
+                JsonNode root = modelResult.root();
+                TokenUsage callUsage = modelResult.usage();
+                usage = usage.plus(callUsage);
                 budget.afterModelCall(callUsage.totalTokens());
                 JsonNode choice = root.path("choices").get(0);
                 JsonNode msg = choice.path("message");
@@ -329,7 +351,7 @@ public class OpenAiCompatibleAiAdapter implements AiProviderPort {
             } catch (RunBudgetExceededException e) {
                 throw e;
             } catch (Exception e) {
-                log.error("OpenAI-Adapter Fehler: {}", e.getMessage());
+                log.error("OpenAI-Adapter Fehler: {}", e.getClass().getSimpleName());
                 finalContent = "Fehler: " + e.getMessage();
                 break;
             }
@@ -352,6 +374,18 @@ public class OpenAiCompatibleAiAdapter implements AiProviderPort {
         } finally {
             scope.close();
         }
+    }
+
+    private static TokenUsage parseUsage(JsonNode root) {
+        JsonNode usageNode = root.path("usage");
+        if (!usageNode.isObject()) {
+            return TokenUsage.NONE;
+        }
+        return new TokenUsage(usageNode.path("prompt_tokens").asInt(0),
+                usageNode.path("completion_tokens").asInt(0));
+    }
+
+    private record OpenAiModelResult(JsonNode root, TokenUsage usage) {
     }
 
     /** Führt {@code before_tool_call} für den ganzen Batch aus; true, sobald ein Hook blockiert. */
