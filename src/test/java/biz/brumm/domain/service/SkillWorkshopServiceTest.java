@@ -311,6 +311,8 @@ class SkillWorkshopServiceTest {
     void slugNormalizesSkillName() {
         assertThat(SkillWorkshopService.slug("Morning Catchup!")).isEqualTo("morning-catchup");
         assertThat(SkillWorkshopService.slug("!!!")).isEqualTo("skill");
+        assertThat(SkillWorkshopService.slug("  --Morning__Catchup!!--  ")).isEqualTo("morning-catchup");
+        assertThat(SkillWorkshopService.slug("a" + "-".repeat(50_000) + "b")).isEqualTo("a-b");
     }
 
     private static final class FakeStore implements SkillProposalStore {

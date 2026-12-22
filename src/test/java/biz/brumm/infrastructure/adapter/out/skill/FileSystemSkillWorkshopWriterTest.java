@@ -12,6 +12,7 @@ import java.nio.file.Path;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class FileSystemSkillWorkshopWriterTest {
 
@@ -63,6 +64,41 @@ class FileSystemSkillWorkshopWriterTest {
     @Test
     void contentHashIsEmptyForMissingSkill() {
         assertThat(writer().contentHash("nicht-da")).isEmpty();
+        FileSystemSkillWorkshopWriter noDir = new FileSystemSkillWorkshopWriter(
+                new SkillProperties(tempDir.resolve("missing").toString(), List.of()));
+        assertThat(noDir.exists("nicht-da")).isFalse();
+        assertThat(noDir.contentHash("nicht-da")).isEmpty();
+    }
+
+    @Test
+    void writeWrapsFilesystemErrorsAsIllegalState() throws IOException {
+        Path blocked = tempDir.resolve("blocked");
+        Files.writeString(blocked, "Datei statt Verzeichnis");
+        FileSystemSkillWorkshopWriter writer = new FileSystemSkillWorkshopWriter(
+                new SkillProperties(blocked.toString(), List.of()));
+
+        assertThatThrownBy(() -> writer.write(new Skill("qa-check", "QA", "Body", null)))
+                .isInstanceOf(IllegalStateException.class);
+    }
+
+    @Test
+    void emptySkillDirectoryIsReportedAsMissing() throws IOException {
+        Files.createDirectories(tempDir.resolve("empty-skill"));
+
+        assertThat(writer().exists("empty-skill")).isFalse();
+    }
+
+    @Test
+    void rejectsSkillNamesWithPathTraversal() {
+        FileSystemSkillWorkshopWriter writer = writer();
+
+        assertThatThrownBy(() -> writer.write(new Skill("../evil", "A", "Body", null)))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> writer.exists("../evil"))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> writer.contentHash("../evil"))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThat(tempDir.resolve("evil")).doesNotExist();
     }
 
     @Test

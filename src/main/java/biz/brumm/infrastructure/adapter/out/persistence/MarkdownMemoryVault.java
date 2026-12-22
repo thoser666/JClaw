@@ -4,6 +4,7 @@ import biz.brumm.config.MemoryVaultProperties;
 import biz.brumm.domain.model.ConversationMessage;
 import biz.brumm.domain.model.MemoryDocument;
 import biz.brumm.domain.port.out.MemoryVaultStore;
+import biz.brumm.domain.service.SlugNormalizer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -19,7 +20,6 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.regex.Matcher;
@@ -51,8 +51,20 @@ public class MarkdownMemoryVault implements MemoryVaultStore {
     @Override
     public void store(MemoryDocument document) {
         try {
-            Files.createDirectories(vaultDir);
-            Path file = vaultDir.resolve(slugify(document.conversationId()) + ".md");
+            Path base = vaultDir.toAbsolutePath().normalize();
+            Files.createDirectories(base);
+            Path realBase = base.toRealPath();
+            Path file = realBase.resolve(slugify(document.conversationId()) + ".md").normalize();
+            if (!file.startsWith(realBase) || file.equals(realBase)) {
+                throw new IOException("Ungültiger Memory-Dateiname für '" + document.conversationId() + "'.");
+            }
+            if (Files.exists(file)) {
+                Path realFile = file.toRealPath();
+                if (!realFile.startsWith(realBase) || realFile.equals(realBase)) {
+                    throw new IOException("Memory-Datei liegt außerhalb des Vaults: " + file);
+                }
+                file = realFile;
+            }
             Files.writeString(file, render(document), StandardCharsets.UTF_8);
             log.info("Memory-Vault: {} nach {} materialisiert.", document.conversationId(), file);
         } catch (IOException e) {
@@ -205,12 +217,6 @@ public class MarkdownMemoryVault implements MemoryVaultStore {
     }
 
     static String slugify(String value) {
-        if (value == null || value.isBlank()) {
-            return "memory";
-        }
-        String slug = value.toLowerCase(Locale.ROOT)
-                .replaceAll("[^a-z0-9]+", "-")
-                .replaceAll("^-+|-+$", "");
-        return slug.isBlank() ? "memory" : slug;
+        return SlugNormalizer.normalize(value, "memory");
     }
 }

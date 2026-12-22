@@ -15,7 +15,6 @@ import org.springframework.stereotype.Service;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 
 import static biz.brumm.domain.service.SkillWorkshopException.Kind.APPROVAL_REQUIRED;
@@ -162,9 +161,7 @@ public class SkillWorkshopService {
     }
 
     static String slug(String name) {
-        String slug = name.trim().toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9]+", "-")
-                .replaceAll("^-+|-+$", "");
-        return slug.isEmpty() ? SLUG_FALLBACK : slug;
+        return SlugNormalizer.normalize(name, SLUG_FALLBACK);
     }
 
     private SkillProposal requireProposal(String proposalId) {
