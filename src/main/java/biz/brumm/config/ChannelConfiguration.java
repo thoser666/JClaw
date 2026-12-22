@@ -3,6 +3,7 @@ package biz.brumm.config;
 import biz.brumm.domain.port.out.ChannelAdapter;
 import biz.brumm.domain.port.out.ChannelStore;
 import biz.brumm.domain.port.out.PluginHookDispatcher;
+import biz.brumm.domain.service.AuditService;
 import biz.brumm.domain.service.ChannelService;
 import biz.brumm.domain.service.CredentialLeakGuard;
 import biz.brumm.domain.service.PromptInjectionGuard;
@@ -24,8 +25,9 @@ public class ChannelConfiguration {
                                           List<ChannelAdapter> adapters,
                                           CredentialLeakGuard credentialLeakGuard,
                                           PluginHookDispatcher pluginHooks,
-                                          PromptInjectionGuard promptInjectionGuard) {
+                                          PromptInjectionGuard promptInjectionGuard,
+                                          AuditService auditService) {
         return new ChannelService(channelStore, adapters, credentialLeakGuard, pluginHooks,
-                promptInjectionGuard);
+                promptInjectionGuard, auditService);
     }
 }

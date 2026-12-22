@@ -1,9 +1,12 @@
 package biz.brumm.domain.service;
 
 import biz.brumm.domain.model.ApiKey;
+import biz.brumm.domain.model.AuditEventTypes;
+import biz.brumm.domain.model.AuditOutcome;
 import biz.brumm.domain.port.out.ApiKeyStore;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import java.nio.charset.StandardCharsets;
@@ -21,9 +24,16 @@ public class AuthService {
     private static final Logger log = LoggerFactory.getLogger(AuthService.class);
 
     private final ApiKeyStore apiKeyStore;
+    private final AuditService auditService;
 
     public AuthService(ApiKeyStore apiKeyStore) {
+        this(apiKeyStore, null);
+    }
+
+    @Autowired
+    public AuthService(ApiKeyStore apiKeyStore, AuditService auditService) {
         this.apiKeyStore = apiKeyStore;
+        this.auditService = auditService;
     }
 
     public boolean isValidToken(String token) {
@@ -59,11 +69,21 @@ public class AuthService {
         ApiKey apiKey = new ApiKey(UUID.randomUUID().toString(), name, hash, Instant.now());
         apiKeyStore.save(apiKey);
         log.info("API-Key '{}' erstellt.", name);
+        if (auditService != null) {
+            auditService.write(AuditEventTypes.AUTH_TOKEN_CREATED, AuditOutcome.ALLOWED,
+                    AuditService.SYSTEM_ACTOR, null, "token:" + apiKey.id(),
+                    java.util.Map.of("tokenId", apiKey.id(), "tokenName", name));
+        }
         return rawToken;
     }
 
     public boolean deleteApiKey(String id) {
         apiKeyStore.deleteById(id);
+        if (auditService != null) {
+            auditService.write(AuditEventTypes.AUTH_TOKEN_DELETED, AuditOutcome.ALLOWED,
+                    AuditService.SYSTEM_ACTOR, null, "token:" + id,
+                    java.util.Map.of("tokenId", id == null ? "" : id));
+        }
         return true;
     }
 

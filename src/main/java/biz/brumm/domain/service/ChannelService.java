@@ -21,20 +21,28 @@ public class ChannelService {
     private final CredentialLeakGuard credentialLeakGuard;
     private final PluginHookDispatcher pluginHooks;
     private final PromptInjectionGuard promptInjectionGuard;
+    private final AuditService auditService;
     private final Map<ChannelType, ChannelAdapter> adapters = new EnumMap<>(ChannelType.class);
 
     public ChannelService(ChannelStore channelStore, List<ChannelAdapter> adapterList,
                           CredentialLeakGuard credentialLeakGuard, PluginHookDispatcher pluginHooks) {
-        this(channelStore, adapterList, credentialLeakGuard, pluginHooks, null);
+        this(channelStore, adapterList, credentialLeakGuard, pluginHooks, null, null);
     }
 
     public ChannelService(ChannelStore channelStore, List<ChannelAdapter> adapterList,
                           CredentialLeakGuard credentialLeakGuard, PluginHookDispatcher pluginHooks,
                           PromptInjectionGuard promptInjectionGuard) {
+        this(channelStore, adapterList, credentialLeakGuard, pluginHooks, promptInjectionGuard, null);
+    }
+
+    public ChannelService(ChannelStore channelStore, List<ChannelAdapter> adapterList,
+                          CredentialLeakGuard credentialLeakGuard, PluginHookDispatcher pluginHooks,
+                          PromptInjectionGuard promptInjectionGuard, AuditService auditService) {
         this.channelStore = channelStore;
         this.credentialLeakGuard = credentialLeakGuard;
         this.pluginHooks = pluginHooks;
         this.promptInjectionGuard = promptInjectionGuard;
+        this.auditService = auditService;
         for (ChannelAdapter adapter : adapterList) {
             adapters.put(adapter.channelType(), adapter);
             registriert(adapter.channelType());
@@ -218,11 +226,26 @@ public class ChannelService {
         ChannelBinding binding = ChannelBinding.of(
                 UUID.randomUUID().toString(), channelId, externalId,
                 sessionId, bindingType);
-        return channelStore.saveBinding(binding);
+        ChannelBinding saved = channelStore.saveBinding(binding);
+        if (auditService != null) {
+            Map<String, String> metadata = new LinkedHashMap<>();
+            metadata.put("channelId", channelId);
+            metadata.put("bindingId", binding.id());
+            metadata.put("externalId", externalId);
+            metadata.put("sessionId", sessionId);
+            metadata.put("bindingType", bindingType == null ? "" : bindingType.name());
+            auditService.write(AuditEventTypes.CHANNEL_BINDING_CREATED, AuditOutcome.ALLOWED,
+                    AuditService.SYSTEM_ACTOR, sessionId, binding.id(), metadata);
+        }
+        return saved;
     }
 
     public void deleteBinding(String id) {
         channelStore.deleteBindingById(id);
+        if (auditService != null) {
+            auditService.write(AuditEventTypes.CHANNEL_BINDING_DELETED, AuditOutcome.ALLOWED,
+                    AuditService.SYSTEM_ACTOR, null, id, Map.of("bindingId", id == null ? "" : id));
+        }
     }
 
     // --- Nachrichten abfragen ---

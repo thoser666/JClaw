@@ -1,5 +1,8 @@
 package biz.brumm.config.json5;
 
+import biz.brumm.domain.model.AuditEventTypes;
+import biz.brumm.domain.model.AuditOutcome;
+import biz.brumm.domain.service.AuditService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.core.env.ConfigurableEnvironment;
@@ -25,6 +28,7 @@ public class Json5ConfigReloadService {
     private final ConfigurableEnvironment environment;
     private final Path configDir;
     private final String configFileName;
+    private final AuditService auditService;
 
     /**
      * @param environment    Spring-Environment (wird bei Reload aktualisiert)
@@ -32,9 +36,15 @@ public class Json5ConfigReloadService {
      * @param configFileName Name der JSON5-Konfigurationsdatei (z. B. {@code openclaw.json})
      */
     public Json5ConfigReloadService(ConfigurableEnvironment environment, Path configDir, String configFileName) {
+        this(environment, configDir, configFileName, null);
+    }
+
+    public Json5ConfigReloadService(ConfigurableEnvironment environment, Path configDir, String configFileName,
+                                    AuditService auditService) {
         this.environment = environment;
         this.configDir = configDir;
         this.configFileName = configFileName;
+        this.auditService = auditService;
     }
 
     /**
@@ -48,9 +58,16 @@ public class Json5ConfigReloadService {
         log.info("Starte Reload der JSON5-Konfiguration...");
 
         // Rohe Properties laden (vor dem Mapping auf Spring-Boot-Namen)
-        Map<String, String> rawProperties = Json5ConfigLoader.loadRaw(configDir, configFileName);
+        Map<String, String> rawProperties;
+        try {
+            rawProperties = Json5ConfigLoader.loadRaw(configDir, configFileName);
+        } catch (IOException e) {
+            auditConfigApply(AuditOutcome.FAILED, "io", e.getMessage());
+            throw e;
+        }
         if (rawProperties.isEmpty()) {
             log.warn("JSON5-Konfiguration ist leer oder nicht vorhanden — Reload übersprungen.");
+            auditConfigApply(AuditOutcome.ALLOWED, "skipped", null);
             return false;
         }
 
@@ -59,6 +76,7 @@ public class Json5ConfigReloadService {
             Json5ConfigValidator.validate(rawProperties);
         } catch (Json5ConfigValidationException e) {
             log.error("JSON5-Konfiguration ungültig — Reload abgebrochen:\n{}", e.getMessage());
+            auditConfigApply(AuditOutcome.FAILED, "validation", e.getMessage());
             throw e;
         }
 
@@ -69,7 +87,25 @@ public class Json5ConfigReloadService {
         updateEnvironment(springProperties);
 
         log.info("JSON5-Konfiguration erfolgreich neu geladen ({} Eigenschaften).", springProperties.size());
+        if (auditService != null) {
+            auditService.recordBestEffort(AuditEventTypes.CONFIG_APPLY, AuditOutcome.ALLOWED,
+                    AuditService.SYSTEM_ACTOR, null, configFileName,
+                    Map.of("status", "reloaded", "properties", String.valueOf(springProperties.size())));
+        }
         return true;
+    }
+
+    private void auditConfigApply(AuditOutcome outcome, String status, String detail) {
+        if (auditService == null) {
+            return;
+        }
+        Map<String, String> metadata = new LinkedHashMap<>();
+        metadata.put("status", status);
+        if (detail != null) {
+            metadata.put("detail", detail);
+        }
+        auditService.recordBestEffort(AuditEventTypes.CONFIG_APPLY, outcome,
+                AuditService.SYSTEM_ACTOR, null, configFileName, metadata);
     }
 
     private void updateEnvironment(Map<String, String> properties) {

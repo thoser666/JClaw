@@ -159,6 +159,9 @@ class ApiSurfaceConformityTest {
             "DELETE /api/v1/auth/tokens/{id}",
             // ConfigRestController
             "POST /api/v1/config.apply",
+            // AuditRestController
+            "GET /api/v1/audit/events",
+            "GET /api/v1/audit/verify",
             // GatewayRestController
             "GET /api/v1/gateway/status",
             "GET /api/v1/gateway/health",

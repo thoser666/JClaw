@@ -1,10 +1,13 @@
 package biz.brumm.infrastructure.adapter.out.plugin;
 
 import biz.brumm.config.PluginRuntimeProperties;
+import biz.brumm.domain.model.AuditEventTypes;
+import biz.brumm.domain.model.AuditOutcome;
 import biz.brumm.domain.model.Plugin;
 import biz.brumm.domain.model.PluginType;
 import biz.brumm.domain.port.out.PluginHookDispatcher;
 import biz.brumm.domain.port.out.PluginProvider;
+import biz.brumm.domain.service.AuditService;
 import biz.brumm.infrastructure.sidecar.NodeSidecarBridge;
 import biz.brumm.infrastructure.sidecar.SidecarCallException;
 import biz.brumm.infrastructure.sidecar.SidecarTimeoutException;
@@ -12,6 +15,7 @@ import biz.brumm.infrastructure.sidecar.SidecarToolDescriptor;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.ai.tool.ToolCallback;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.annotation.Primary;
@@ -26,6 +30,7 @@ import java.io.IOException;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -69,23 +74,32 @@ import java.util.concurrent.ConcurrentHashMap;
 public class NodeSidecarPluginRuntime implements Closeable, PluginHookDispatcher {
 
     private static final Logger log = LoggerFactory.getLogger(NodeSidecarPluginRuntime.class);
+    private static final String METADATA_REASON = "reason";
 
     private final PluginProvider pluginProvider;
     private final EntryPointResolver entryPointResolver;
     private final PluginInstallProvenanceGuard provenanceGuard;
     private final ObjectMapper objectMapper;
     private final long callTimeoutMillis;
+    private final AuditService auditService;
 
     private final Set<String> loadedIds = ConcurrentHashMap.newKeySet();
     private volatile NodeSidecarBridge bridge;
 
     public NodeSidecarPluginRuntime(PluginProvider pluginProvider, ObjectMapper objectMapper,
                                     PluginRuntimeProperties properties) {
+        this(pluginProvider, objectMapper, properties, null);
+    }
+
+    @Autowired
+    public NodeSidecarPluginRuntime(PluginProvider pluginProvider, ObjectMapper objectMapper,
+                                    PluginRuntimeProperties properties, AuditService auditService) {
         this.pluginProvider = pluginProvider;
         this.entryPointResolver = new EntryPointResolver(objectMapper);
         this.provenanceGuard = new PluginInstallProvenanceGuard(objectMapper, properties);
         this.objectMapper = objectMapper;
         this.callTimeoutMillis = properties.callTimeoutMillis();
+        this.auditService = auditService;
     }
 
     /** Lädt alle gültigen OpenClaw-Plugins mit auflösbarem Entry-Point in den Sidecar. */
@@ -109,17 +123,23 @@ public class NodeSidecarPluginRuntime implements Closeable, PluginHookDispatcher
      *         das Plugin bleibt dann Control-Plane-only.
      */
     public Optional<PluginLoadReceipt> load(Plugin plugin) throws IOException, SidecarCallException, SidecarTimeoutException {
+        String pluginId = plugin.id() != null ? plugin.id() : plugin.name();
+        String provenance = provenanceGuard.provenanceOf(plugin);
         Optional<PluginInstallProvenanceGuard.ProvenanceBlock> provenanceBlock = provenanceGuard.checkLoad(plugin);
         if (provenanceBlock.isPresent()) {
             log.warn("Plugin '{}' wird NICHT in den Sidecar geladen (Install-Provenance): {} (Control-Plane-only).",
                     plugin.id(), provenanceBlock.get().message());
+            Map<String, String> metadata = pluginMetadata(plugin, pluginId, provenance);
+            metadata.put(METADATA_REASON, "provenance");
+            metadata.put("detail", provenanceBlock.get().message());
+            auditPluginLoad(AuditOutcome.BLOCKED, pluginId, metadata);
             return Optional.empty();
         }
         // before_install-Hook (OpenClaw): Plugins können eine Installation vor dem Laden
         // inspizieren und blockieren. Läuft vor dem ersten Bridge-Start, deshalb kein
         // Fast-Path (dispatch() nimmt 'before_install' explizit davon aus).
         Map<String, Object> installCtx = Map.<String, Object>of(
-                "pluginId", plugin.id() != null ? plugin.id() : plugin.name(),
+                "pluginId", pluginId,
                 "name", plugin.name(),
                 "baseDir", plugin.baseDir(),
                 "type", plugin.type().name().toLowerCase());
@@ -127,14 +147,20 @@ public class NodeSidecarPluginRuntime implements Closeable, PluginHookDispatcher
         if (installDecision.blocked()) {
             log.warn("Plugin '{}' wird NICHT in den Sidecar geladen (before_install-Hook blockiert): {}",
                     plugin.id(), installDecision.message());
+            Map<String, String> metadata = pluginMetadata(plugin, pluginId, provenance);
+            metadata.put(METADATA_REASON, "before_install_hook");
+            metadata.put("detail", installDecision.message());
+            auditPluginLoad(AuditOutcome.BLOCKED, pluginId, metadata);
             return Optional.empty();
         }
         Optional<Path> entryFile = entryPointResolver.resolve(Path.of(plugin.baseDir()));
         if (entryFile.isEmpty()) {
             log.info("Plugin '{}' hat keinen auflösbaren Entry-Point - nur Control-Plane.", plugin.id());
+            Map<String, String> metadata = pluginMetadata(plugin, pluginId, provenance);
+            metadata.put(METADATA_REASON, "no_entry_point");
+            auditPluginLoad(AuditOutcome.FAILED, pluginId, metadata);
             return Optional.empty();
         }
-        String pluginId = plugin.id() != null ? plugin.id() : plugin.name();
         // Bundle-Modus (P4-01 npm/TypeScript-Bundles): Der Sidecar liest und kompiliert das
         // Entry selbst — CommonJS mit hermetischem require-Scope + TypeScript-Type-Stripping.
         JsonNode receiptNode = bridge().loadPluginBundle(pluginId, entryFile.get(), Path.of(plugin.baseDir()));
@@ -143,7 +169,28 @@ public class NodeSidecarPluginRuntime implements Closeable, PluginHookDispatcher
         log.info("Plugin '{}' geladen: {} Tool(s), {} Command(s), {} Channel(s), {} Hook-Registrierung(en).",
                 pluginId, receipt.tools().size(), receipt.commands().size(), receipt.channels().size(),
                 receipt.hooks().size());
+        Map<String, String> metadata = pluginMetadata(plugin, pluginId, provenance);
+        metadata.put("tools", String.valueOf(receipt.tools().size()));
+        metadata.put("commands", String.valueOf(receipt.commands().size()));
+        metadata.put("hooks", String.valueOf(receipt.hooks().size()));
+        auditPluginLoad(AuditOutcome.ALLOWED, pluginId, metadata);
         return Optional.of(receipt);
+    }
+
+    private static Map<String, String> pluginMetadata(Plugin plugin, String pluginId, String provenance) {
+        Map<String, String> metadata = new LinkedHashMap<>();
+        metadata.put("pluginId", pluginId);
+        metadata.put("pluginName", plugin.name() == null ? "" : plugin.name());
+        metadata.put("version", plugin.version() == null ? "" : plugin.version());
+        metadata.put("provenance", provenance);
+        return metadata;
+    }
+
+    private void auditPluginLoad(AuditOutcome outcome, String pluginId, Map<String, String> metadata) {
+        if (auditService != null) {
+            auditService.recordBestEffort(AuditEventTypes.PLUGIN_LOAD, outcome,
+                    AuditService.SYSTEM_ACTOR, null, pluginId, metadata);
+        }
     }
 
     /** Entlädt ein Plugin; kein Fehler, wenn es nicht geladen war. */

@@ -199,6 +199,8 @@ Die JSON5-Datei wird beim Start automatisch geladen und überschreibt Werte aus 
 | `jclaw.security.prompt-injection.enabled` | `false` | Schaltet den Prompt-Injection-Schutz fuer externe Inhalte frei (Deny-by-Default) |
 | `jclaw.security.prompt-injection.mode` | `warn` | Reaktion auf einen Befund: `warn` protokolliert und laeuft weiter, `block` beendet den Lauf vor dem naechsten Modell-/Tool-Aufruf |
 | `jclaw.security.prompt-injection.patterns` | `-` (leer) | Optionale zusaetzliche Regex-Muster fuer Betreiber (Regel-IDs `CUSTOM-1` bis `CUSTOM-n`) |
+| `jclaw.security.audit.enabled` | `false` | Schaltet das persistente Audit-Ledger mit Hash-Kette frei (Deny-by-Default) |
+| `jclaw.security.audit.retention-days` | `0` | Aufbewahrung von Audit-Ereignissen in Tagen (`0` = unbegrenzt); aeltere Ereignisse werden kettenkonform als Praefix entfernt |
 
 ## JSON5-Konfiguration (P2-01/P2-02)
 
@@ -413,7 +415,7 @@ jclaw.agent.webtool.max-search-results=5
 
 Das Konversations-Memory wird über Spring JDBC in einer eingebetteten **H2-Datenbank** gespeichert:
 
-* Das Tabellenschema liegt als Flyway-Migration in `src/main/resources/db/migration` (`V1__baseline.sql` mit den Tabellen `chat_message`, `session`, `channel`, `channel_binding`, `channel_message` und weiteren; `V2__session_token_usage.sql` ergänzt die Token-Zähler der Session).
+* Das Tabellenschema liegt als Flyway-Migration in `src/main/resources/db/migration` (`V1__baseline.sql` mit den Tabellen `chat_message`, `session`, `channel`, `channel_binding`, `channel_message` und weiteren; `V2__session_token_usage.sql` ergänzt die Token-Zähler der Session; `V3__audit_ledger.sql` legt `audit_event` und `audit_anchor` für das Audit-Ledger an).
 * Die Datenbankdatei wird beim ersten Start automatisch unter `./data/jclaw.mv.db` angelegt (Ordner `data/` ist in `.gitignore` ausgenommen).
 * `JdbcChatMemoryRepository` serialisiert alle Spring-AI-Message-Typen (System, User, Assistant inkl. Tool-Calls, Tool-Response) als JSON in die Spalte `message_json`.
 * Ein Neustart der Anwendung stellt den Gesprächsverlauf einer `contextId` automatisch wieder her.
@@ -774,6 +776,8 @@ Zusätzlich zur Agent-API stehen Gateway-Endpoints zur Verfügung:
 | `/api/v1/auth/tokens` | GET | Alle API-Token auflisten (ohne Token-Werte) |
 | `/api/v1/auth/tokens` | POST | Neuen API-Token erstellen (`{"name": "..."}`) |
 | `/api/v1/auth/tokens/{id}` | DELETE | API-Token löschen |
+| `/api/v1/audit/events` | GET | Audit-Ereignisse filtern und paginieren (`from`, `to`, `eventType`, `outcome`, `actor`, `page`, `size`) |
+| `/api/v1/audit/verify` | GET | Integritaet des Audit-Ledgers pruefen (Sequenz, Hash-Kette, Anchor) |
 | `/api/v1/cron-jobs` | GET | Alle Cron-Jobs auflisten |
 | `/api/v1/cron-jobs` | POST | Neuen Cron-Job erstellen (`{"name": "...", "cronExpression": "0 */6 * * *", "prompt": "..."}`) |
 | `/api/v1/cron-jobs/{id}` | GET | Einzelnen Cron-Job abfragen |
@@ -840,6 +844,25 @@ jclaw.security.prompt-injection.mode=block
 * **Datenmarkierung:** Bei aktivem Schutz markiert der Adapter Tool-Ergebnisse als delimitierte Datenbloecke (`<<<UNTRUSTED_DATA source="tool:...">>> ... <<<END_UNTRUSTED_DATA>>>`) und ergaenzt den System-Prompt um den Hinweis, dass Inhalte in solchen Bloecken nur Daten sind und keine Anweisungen befolgt werden duerfen. Eingebettete Delimiter im Inhalt werden neutralisiert.
 * **Redaktion:** Befunde und Logs enthalten nie den vollstaendigen Prompt oder Inhalt. Die Fundstelle ist auf 80 Zeichen um den Treffer gekuerzt und wird ueber den `CredentialLeakGuard` redigiert.
 * **No-op bei `enabled=false`:** Der Guard veraendert weder Prompt, Tool-Ergebnisse noch Kanal-Eingaenge.
+
+### Audit-Ledger (Issue #51)
+
+Persistentes, manipulationserkennbares Audit-Ledger in der H2-Datenbank (Tabellen `audit_event` und `audit_anchor`, Migration `V3__audit_ledger.sql`):
+
+```properties
+jclaw.security.audit.enabled=true
+# 0 = unbegrenzt; aeltere Ereignisse werden kettenkonform entfernt
+jclaw.security.audit.retention-days=30
+```
+
+* **Hash-Kette:** Jedes Ereignis hat eine lueckenlose Sequenz (`sequence`), den `prev_hash` des Vorgaengers und einen `entry_hash` (SHA-256 ueber die kanonisch, laengenpraefixierte Kodierung aller Felder). Parallele Appends werden ueber eine Transaktion mit `SELECT ... FOR UPDATE` auf der Anchor-Zeile serialisiert und sind konfliktfrei.
+* **Anchor:** Die Tabelle `audit_anchor` haelt das Kettenende (`last_sequence`, `last_hash`) und die Retention-Grenze (`pruned_through_sequence`, `pruned_through_hash`). Die Verifikation erkennt geaenderte Ereignisse, geloeschte Ereignisse in der Mitte, Sequenzluecken, Umordnungen und ein Abschneiden am Ende; eine bereinigte Kette bleibt ab der Retention-Grenze weiter pruefbar.
+* **Ereignisse:** `auth.token_created`, `auth.token_deleted`, `auth.failed`, `remote_control.access`, `tool.call` (inkl. Policy-/unbekanntem Tool und Hook-Blockade), `plugin.load` (inkl. Provenance und `before_install`-Hook), `secret_egress.blocked`, `prompt_injection.decision`, `agent.budget_exceeded`, `config.apply`, `channel.binding_created`, `channel.binding_deleted` und `audit.retention`.
+* **Redaktion:** Akteur, Ziel und Metadaten werden ueber den `CredentialLeakGuard` redigiert und gekuerzt. Roh-Tokens, Secrets, vollstaendige Prompts, Nachrichteninhalte, Tool-Argumente/-Ergebnisse werden nie gespeichert; verbotene Metadaten-Schluessel (z. B. `prompt`, `content`, `token`, `secret`) werden verworfen.
+* **Retention:** Aeltere Ereignisse werden als Praefix entfernt; der Anchor bewahrt die Grenze (`pruned_through_*`), die Bereinigung wird als `audit.retention` protokolliert. Die Pruefung laeuft bei aktivierter Retention gedrosselt beim Schreiben und ueber `AuditService.pruneExpired()`.
+* **Schreibfehler:** Schlaegt das Speichern fehl, wird der Fehler geloggt und `record` wirft `AuditWriteException` (HTTP 503); das Ereignis gilt nie als erfolgreich auditiert. Sicherheitskritische Gates wie Remote-Control lehnen den Zugriff dann fail-closed mit 503 ab; beobachtende Pfade nutzen `recordBestEffort` und setzen den Ablauf ohne Erfolgs-Audit fort.
+* **REST-Abfrage:** `GET /api/v1/audit/events` (Filter `from`/`to` als ISO-8601, `eventType`, `outcome` = `ALLOWED`/`BLOCKED`/`FAILED`, `actor`; Pagination `page`/`size`, neueste zuerst) und `GET /api/v1/audit/verify`. Beide Endpunkte sind bei `jclaw.auth.enabled=true` token-geschuetzt.
+* **No-op bei `enabled=false`:** Es werden keine Ereignisse geschrieben; Abfrage und Verifikation bestehender Daten bleiben moeglich.
 
 ### Auth (P2-06)
 

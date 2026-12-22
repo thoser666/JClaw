@@ -4,11 +4,14 @@ import biz.brumm.config.GuardrailProperties;
 import biz.brumm.config.PromptInjectionProperties;
 import biz.brumm.domain.model.AgentCommand;
 import biz.brumm.domain.model.AgentResponse;
+import biz.brumm.domain.model.AuditEventTypes;
+import biz.brumm.domain.model.AuditOutcome;
 import biz.brumm.domain.model.TokenUsage;
 import biz.brumm.domain.model.ToolInvocation;
 import biz.brumm.domain.port.out.AgentTool;
 import biz.brumm.domain.port.out.ToolPolicy;
 import biz.brumm.domain.service.AgentLoopLimitExceededException;
+import biz.brumm.domain.service.AuditService;
 import biz.brumm.domain.service.CompactionService;
 import biz.brumm.domain.service.CredentialLeakGuard;
 import biz.brumm.domain.service.MemoryVaultService;
@@ -159,6 +162,20 @@ class OllamaAiAdapterTest {
         return new OllamaAiAdapter(chatModel, toolCallingManager, tools, mcpToolRegistryProvider, memory, policy,
                 hookProvider, compactionProvider, memoryVaultServiceProvider, nodeSidecarPluginRuntimeProvider,
                 noRetry(), guard);
+    }
+
+    private OllamaAiAdapter adapterWithAudit(List<AgentTool> tools, ToolPolicy policy, AuditService audit) {
+        lenient().when(chatModel.getOptions()).thenReturn(OllamaChatOptions.builder().model("qwen3:8b").build());
+        @SuppressWarnings("unchecked")
+        ObjectProvider<biz.brumm.domain.port.out.HookCallback> hookProvider = mock(ObjectProvider.class);
+        when(hookProvider.getIfAvailable()).thenReturn(null);
+        @SuppressWarnings("unchecked")
+        ObjectProvider<CompactionService> compactionProvider = mock(ObjectProvider.class);
+        when(compactionProvider.getIfAvailable()).thenReturn(null);
+        when(memoryVaultServiceProvider.getIfAvailable()).thenReturn(null);
+        return new OllamaAiAdapter(chatModel, toolCallingManager, tools, mcpToolRegistryProvider, newMemory(), policy,
+                hookProvider, compactionProvider, memoryVaultServiceProvider, nodeSidecarPluginRuntimeProvider,
+                noRetry(), null, audit);
     }
 
     private ToolExecutionResult executionResultWithToolResult(String result) {
@@ -596,6 +613,47 @@ class OllamaAiAdapterTest {
         verify(compactionService, times(2)).isCompactionNeeded(any(), measured.capture());
         // Turn 1 hat noch keine Messung, Turn 2 kennt die 5000 Prompt-Tokens aus Turn 1.
         assertThat(measured.getAllValues()).containsExactly(0, 5000);
+    }
+
+    @Test
+    void allowedToolCallIsAudited() {
+        AssistantMessage toolCallMessage = toolCallMessage();
+        when(chatModel.call(any(Prompt.class)))
+                .thenReturn(new ChatResponse(List.of(new Generation(toolCallMessage))))
+                .thenReturn(finalResponse("Es ist 10:00 Uhr."));
+        ToolExecutionResult executionResult = ToolExecutionResult.builder()
+                .conversationHistory(List.of(
+                        new SystemMessage("System"),
+                        new UserMessage("Wie spät?"),
+                        toolCallMessage,
+                        ToolResponseMessage.builder()
+                                .responses(List.of(new ToolResponseMessage.ToolResponse(
+                                        TOOL_CALL_ID, "getCurrentDateTime", "2026-08-06T10:00:00+02:00")))
+                                .build()))
+                .build();
+        when(toolCallingManager.executeToolCalls(any(Prompt.class), any(ChatResponse.class)))
+                .thenReturn(executionResult);
+        AuditService audit = mock(AuditService.class);
+
+        adapterWithAudit(List.of(new DateTimeTool()), name -> true, audit)
+                .execute(new AgentCommand("Wie spät?", "ctx-1"), "System", 5);
+
+        verify(audit).recordBestEffort(AuditEventTypes.TOOL_CALL, AuditOutcome.ALLOWED, "agent", "ctx-1",
+                "getCurrentDateTime", Map.of("reason", "executed"));
+    }
+
+    @Test
+    void deniedToolCallIsAuditedAsBlocked() {
+        when(chatModel.call(any(Prompt.class)))
+                .thenReturn(new ChatResponse(List.of(new Generation(toolCallMessage()))))
+                .thenReturn(finalResponse("Antwort ohne Uhrzeit"));
+        AuditService audit = mock(AuditService.class);
+
+        adapterWithAudit(List.of(new DateTimeTool()), name -> false, audit)
+                .execute(new AgentCommand("Wie spät?", "ctx-1"), "System", 5);
+
+        verify(audit).recordBestEffort(AuditEventTypes.TOOL_CALL, AuditOutcome.BLOCKED, "agent", "ctx-1",
+                "getCurrentDateTime", Map.of("reason", "policy_or_unknown"));
     }
 
     @Test

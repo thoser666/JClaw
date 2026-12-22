@@ -70,7 +70,7 @@ class JClawApplicationTests {
     @Test
     void schemaMigrationIsWiredAndApplied() {
         assertThat(flyway.info().current()).isNotNull();
-        assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("2");
+        assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("3");
         assertThat(flyway.info().pending()).isEmpty();
         assertThat(jdbc.queryForObject(
                 "SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_NAME = 'SESSION'", Integer.class))
@@ -79,6 +79,11 @@ class JClawApplicationTests {
         assertThat(jdbc.queryForObject(
                 "SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_NAME = 'SESSION' "
                         + "AND COLUMN_NAME IN ('PROMPT_TOKENS', 'COMPLETION_TOKENS')", Integer.class))
+                .isEqualTo(2);
+        // V3: Audit-Tabellen.
+        assertThat(jdbc.queryForObject(
+                "SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_NAME IN ('AUDIT_EVENT', 'AUDIT_ANCHOR')",
+                Integer.class))
                 .isEqualTo(2);
     }
 

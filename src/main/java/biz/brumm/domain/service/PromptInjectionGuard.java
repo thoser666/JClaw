@@ -1,14 +1,20 @@
 package biz.brumm.domain.service;
 
 import biz.brumm.config.PromptInjectionProperties;
+import biz.brumm.domain.model.AuditEventTypes;
+import biz.brumm.domain.model.AuditOutcome;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import java.text.Normalizer;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.stream.Collectors;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -74,11 +80,19 @@ public class PromptInjectionGuard {
 
     private final PromptInjectionProperties properties;
     private final CredentialLeakGuard credentialLeakGuard;
+    private final AuditService auditService;
     private final List<Rule> rules;
 
     public PromptInjectionGuard(PromptInjectionProperties properties, CredentialLeakGuard credentialLeakGuard) {
+        this(properties, credentialLeakGuard, null);
+    }
+
+    @Autowired
+    public PromptInjectionGuard(PromptInjectionProperties properties, CredentialLeakGuard credentialLeakGuard,
+                                AuditService auditService) {
         this.properties = properties;
         this.credentialLeakGuard = credentialLeakGuard;
+        this.auditService = auditService;
         List<Rule> compiled = new ArrayList<>(BUILT_IN_RULES);
         int customIndex = 1;
         for (String raw : properties.patterns()) {
@@ -128,6 +142,17 @@ public class PromptInjectionGuard {
         if (blocked) {
             log.warn("Prompt-Injection-Schutz blockiert Lauf: quelle={}, regeln={}",
                     safeSource, findings.stream().map(Finding::ruleId).toList());
+        }
+        if (!findings.isEmpty() && auditService != null) {
+            Map<String, String> metadata = new LinkedHashMap<>();
+            metadata.put("source", safeSource);
+            metadata.put("rules", findings.stream().map(Finding::ruleId).distinct()
+                    .collect(Collectors.joining(",")));
+            metadata.put("count", String.valueOf(findings.size()));
+            metadata.put("mode", properties.mode().name());
+            auditService.recordBestEffort(AuditEventTypes.PROMPT_INJECTION_DECISION,
+                    blocked ? AuditOutcome.BLOCKED : AuditOutcome.ALLOWED,
+                    AuditService.SYSTEM_ACTOR, null, safeSource, metadata);
         }
         return new CheckResult(findings, blocked);
     }

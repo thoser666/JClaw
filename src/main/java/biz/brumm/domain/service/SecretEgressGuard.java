@@ -1,6 +1,9 @@
 package biz.brumm.domain.service;
 
 import biz.brumm.config.GuardrailProperties;
+import biz.brumm.domain.model.AuditEventTypes;
+import biz.brumm.domain.model.AuditOutcome;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import java.net.URI;
@@ -24,10 +27,18 @@ public class SecretEgressGuard {
 
     private final GuardrailProperties properties;
     private final CredentialLeakGuard credentialLeakGuard;
+    private final AuditService auditService;
 
     public SecretEgressGuard(GuardrailProperties properties, CredentialLeakGuard credentialLeakGuard) {
+        this(properties, credentialLeakGuard, null);
+    }
+
+    @Autowired
+    public SecretEgressGuard(GuardrailProperties properties, CredentialLeakGuard credentialLeakGuard,
+                             AuditService auditService) {
         this.properties = properties;
         this.credentialLeakGuard = credentialLeakGuard;
+        this.auditService = auditService;
     }
 
     public boolean isEnabled() {
@@ -62,6 +73,12 @@ public class SecretEgressGuard {
                     .map(h -> h.toLowerCase(Locale.ROOT))
                     .anyMatch(host::equals);
             if (!bound) {
+                if (auditService != null) {
+                    // Secret-Wert niemals im Audit speichern: nur Zielhost und Anzahl der Bindungen.
+                    auditService.recordBestEffort(AuditEventTypes.SECRET_EGRESS_BLOCKED, AuditOutcome.BLOCKED,
+                            AuditService.SYSTEM_ACTOR, null, host,
+                            Map.of("host", host, "boundHosts", String.valueOf(allowedHosts.size())));
+                }
                 return new EgressBlock(host, secret, allowedHosts);
             }
         }

@@ -1,0 +1,22 @@
+package biz.brumm.domain.model;
+
+/** Feste Ereignistypen des Audit-Ledgers. */
+public final class AuditEventTypes {
+
+    public static final String AUTH_TOKEN_CREATED = "auth.token_created";
+    public static final String AUTH_TOKEN_DELETED = "auth.token_deleted";
+    public static final String AUTH_FAILED = "auth.failed";
+    public static final String REMOTE_CONTROL_ACCESS = "remote_control.access";
+    public static final String TOOL_CALL = "tool.call";
+    public static final String PLUGIN_LOAD = "plugin.load";
+    public static final String SECRET_EGRESS_BLOCKED = "secret_egress.blocked";
+    public static final String PROMPT_INJECTION_DECISION = "prompt_injection.decision";
+    public static final String AGENT_BUDGET_EXCEEDED = "agent.budget_exceeded";
+    public static final String CONFIG_APPLY = "config.apply";
+    public static final String CHANNEL_BINDING_CREATED = "channel.binding_created";
+    public static final String CHANNEL_BINDING_DELETED = "channel.binding_deleted";
+    public static final String AUDIT_RETENTION = "audit.retention";
+
+    private AuditEventTypes() {
+    }
+}

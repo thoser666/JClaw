@@ -88,6 +88,15 @@ public final class PluginInstallProvenanceGuard {
                 + plugin.id() + "' in plugins.allow pinnten (OpenClaw: --force)."));
     }
 
+    /** Liefert die Provenance-Quelle fuer Audit-Zwecke ({@code missing}/{@code invalid}/Wert). */
+    public String provenanceOf(Plugin plugin) {
+        Optional<String> source = readSource(plugin.baseDir());
+        if (source.isEmpty()) {
+            return "missing";
+        }
+        return source.get().isEmpty() ? "invalid" : source.get();
+    }
+
     private Optional<String> readSource(String baseDir) {
         Path record = Path.of(baseDir).resolve(PROVENANCE_FILE);
         if (!Files.isRegularFile(record)) {
