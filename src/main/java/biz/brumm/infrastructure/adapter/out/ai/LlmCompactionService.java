@@ -17,7 +17,6 @@ import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Objects;
 import java.util.stream.Collectors;
 
 /**
@@ -108,9 +107,7 @@ public class LlmCompactionService implements CompactionService {
             String summary = response.getResults().stream()
                     .findFirst()
                     .map(Generation::getOutput)
-                    .filter(Objects::nonNull)
                     .map(AssistantMessage::getText)
-                    .map(text -> Objects.requireNonNullElse(text, ""))
                     .orElse("");
             if (summary.isBlank()) {
                 log.warn("Compaction-Zusammenfassung fehlgeschlagen: leere Antwort.");
