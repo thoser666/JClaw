@@ -1,6 +1,7 @@
 package biz.brumm.infrastructure.adapter.in.web;
 
 import biz.brumm.domain.service.AgentLoopLimitExceededException;
+import biz.brumm.domain.service.AuditWriteException;
 import biz.brumm.domain.service.GoalOperationException;
 import biz.brumm.domain.service.SkillWorkshopException;
 import org.springframework.http.HttpStatus;
@@ -16,6 +17,12 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(IllegalArgumentException.class)
     public ResponseEntity<Map<String, String>> handleIllegalArgument(IllegalArgumentException ex) {
         return ResponseEntity.badRequest().body(Map.of("error", ex.getMessage()));
+    }
+
+    @ExceptionHandler(AuditWriteException.class)
+    public ResponseEntity<Map<String, String>> handleAuditWrite(AuditWriteException ex) {
+        return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
+                .body(Map.of("error", "Audit-Ledger nicht beschreibbar: " + ex.getMessage()));
     }
 
     @ExceptionHandler(AgentLoopLimitExceededException.class)

@@ -6,8 +6,11 @@ import biz.brumm.config.OpenAiProperties;
 import biz.brumm.config.PromptInjectionProperties;
 import biz.brumm.domain.model.AgentCommand;
 import biz.brumm.domain.model.AgentResponse;
+import biz.brumm.domain.model.AuditEventTypes;
+import biz.brumm.domain.model.AuditOutcome;
 import biz.brumm.domain.port.out.AgentTool;
 import biz.brumm.domain.port.out.ToolPolicy;
+import biz.brumm.domain.service.AuditService;
 import biz.brumm.domain.service.CredentialLeakGuard;
 import biz.brumm.domain.service.PromptInjectionGuard;
 import org.junit.jupiter.api.Test;
@@ -24,6 +27,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class OpenAiCompatibleAiAdapterTest {
@@ -171,12 +175,49 @@ class OpenAiCompatibleAiAdapterTest {
         server.stop(0);
     }
 
+    @Test
+    void toolCallIsAuditedAsAllowed() throws Exception {
+        AtomicInteger requests = new AtomicInteger();
+        HttpServer server = startServer(requests, 200, TOOL_CALL_BODY, 200, ANSWER_BODY);
+        AuditService audit = mock(AuditService.class);
+
+        AgentResponse response = adapter(server, noRetry(), List.of(new InjectionTool()), null, audit)
+                .execute(new AgentCommand("Hole externen Inhalt", "ctx-1"), "System", 3);
+
+        assertThat(response.content()).isEqualTo("Hallo von OpenAI");
+        verify(audit).recordBestEffort(AuditEventTypes.TOOL_CALL, AuditOutcome.ALLOWED, "agent", "ctx-1",
+                "injecting_tool", java.util.Map.of("reason", "executed"));
+        server.stop(0);
+    }
+
+    @Test
+    void unknownToolCallIsAuditedAsBlocked() throws Exception {
+        AtomicInteger requests = new AtomicInteger();
+        HttpServer server = startServer(requests, 200, TOOL_CALL_BODY, 200, ANSWER_BODY);
+        AuditService audit = mock(AuditService.class);
+
+        AgentResponse response = adapter(server, noRetry(), List.of(), null, audit)
+                .execute(new AgentCommand("Hole externen Inhalt", "ctx-1"), "System", 3);
+
+        assertThat(response.toolInvocations()).singleElement()
+                .satisfies(invocation -> assertThat(invocation.result()).contains("Unbekanntes Tool"));
+        verify(audit).recordBestEffort(AuditEventTypes.TOOL_CALL, AuditOutcome.BLOCKED, "agent", "ctx-1",
+                "injecting_tool", java.util.Map.of("reason", "policy_or_unknown"));
+        server.stop(0);
+    }
+
     private static OpenAiCompatibleAiAdapter adapter(HttpServer server, ModelCallRetry retry) {
         return adapter(server, retry, List.of(), null);
     }
 
     private static OpenAiCompatibleAiAdapter adapter(HttpServer server, ModelCallRetry retry,
                                                     List<AgentTool> tools, PromptInjectionGuard guard) {
+        return adapter(server, retry, tools, guard, null);
+    }
+
+    private static OpenAiCompatibleAiAdapter adapter(HttpServer server, ModelCallRetry retry,
+                                                    List<AgentTool> tools, PromptInjectionGuard guard,
+                                                    AuditService audit) {
         OpenAiProperties properties = new OpenAiProperties(
                 "http://localhost:" + server.getAddress().getPort(), "test-key", "gpt-test");
         ToolPolicy policy = name -> true;
@@ -189,7 +230,7 @@ class OpenAiCompatibleAiAdapterTest {
                 mock(org.springframework.beans.factory.ObjectProvider.class),
                 mock(org.springframework.beans.factory.ObjectProvider.class),
                 mock(org.springframework.beans.factory.ObjectProvider.class),
-                retry, guard);
+                retry, guard, audit);
     }
 
     private static ModelCallRetry noRetry() {

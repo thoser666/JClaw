@@ -3,6 +3,8 @@ package biz.brumm.infrastructure.adapter.out.ai;
 import biz.brumm.config.OpenAiProperties;
 import biz.brumm.domain.model.AgentCommand;
 import biz.brumm.domain.model.AgentResponse;
+import biz.brumm.domain.model.AuditEventTypes;
+import biz.brumm.domain.model.AuditOutcome;
 import biz.brumm.domain.model.CompactionResult;
 import biz.brumm.domain.model.HookResult;
 import biz.brumm.domain.model.TokenUsage;
@@ -11,6 +13,7 @@ import biz.brumm.domain.port.out.AgentTool;
 import biz.brumm.domain.port.out.AiProviderPort;
 import biz.brumm.domain.port.out.HookCallback;
 import biz.brumm.domain.port.out.ToolPolicy;
+import biz.brumm.domain.service.AuditService;
 import biz.brumm.domain.service.CompactionService;
 import biz.brumm.domain.service.MemoryVaultService;
 import biz.brumm.domain.service.PromptInjectionGuard;
@@ -69,6 +72,7 @@ public class OpenAiCompatibleAiAdapter implements AiProviderPort {
     private final ObjectProvider<org.springframework.ai.chat.model.ChatModel> chatModelProvider;
     private final ModelCallRetry modelCallRetry;
     private final PromptInjectionGuard promptInjectionGuard;
+    private final AuditService auditService;
     /** Letzte gemessene Prompt-Größe je Konversation (aus {@code usage.prompt_tokens}). */
     private final Map<String, Integer> measuredPromptSizes = new ConcurrentHashMap<>();
 
@@ -81,7 +85,21 @@ public class OpenAiCompatibleAiAdapter implements AiProviderPort {
                                      org.springframework.beans.factory.ObjectProvider<org.springframework.ai.chat.model.ChatModel> chatModelProvider,
                                      ModelCallRetry modelCallRetry) {
         this(properties, tools, mcpToolRegistry, chatMemory, toolPolicy, hookCallbackProvider,
-                compactionServiceProvider, memoryVaultServiceProvider, chatModelProvider, modelCallRetry, null);
+                compactionServiceProvider, memoryVaultServiceProvider, chatModelProvider, modelCallRetry,
+                null, null);
+    }
+
+    public OpenAiCompatibleAiAdapter(OpenAiProperties properties, List<AgentTool> tools,
+                                     org.springframework.beans.factory.ObjectProvider<McpToolRegistry> mcpToolRegistry,
+                                     ChatMemory chatMemory, ToolPolicy toolPolicy,
+                                     org.springframework.beans.factory.ObjectProvider<HookCallback> hookCallbackProvider,
+                                     org.springframework.beans.factory.ObjectProvider<CompactionService> compactionServiceProvider,
+                                     org.springframework.beans.factory.ObjectProvider<MemoryVaultService> memoryVaultServiceProvider,
+                                     org.springframework.beans.factory.ObjectProvider<org.springframework.ai.chat.model.ChatModel> chatModelProvider,
+                                     ModelCallRetry modelCallRetry, PromptInjectionGuard promptInjectionGuard) {
+        this(properties, tools, mcpToolRegistry, chatMemory, toolPolicy, hookCallbackProvider,
+                compactionServiceProvider, memoryVaultServiceProvider, chatModelProvider, modelCallRetry,
+                promptInjectionGuard, null);
     }
 
     @org.springframework.beans.factory.annotation.Autowired
@@ -92,7 +110,8 @@ public class OpenAiCompatibleAiAdapter implements AiProviderPort {
                                      org.springframework.beans.factory.ObjectProvider<CompactionService> compactionServiceProvider,
                                      org.springframework.beans.factory.ObjectProvider<MemoryVaultService> memoryVaultServiceProvider,
                                      org.springframework.beans.factory.ObjectProvider<org.springframework.ai.chat.model.ChatModel> chatModelProvider,
-                                     ModelCallRetry modelCallRetry, PromptInjectionGuard promptInjectionGuard) {
+                                     ModelCallRetry modelCallRetry, PromptInjectionGuard promptInjectionGuard,
+                                     AuditService auditService) {
         this.properties = properties;
         this.httpClient = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(30)).build();
         this.mapper = new ObjectMapper();
@@ -104,6 +123,7 @@ public class OpenAiCompatibleAiAdapter implements AiProviderPort {
         this.chatModelProvider = chatModelProvider;
         this.modelCallRetry = modelCallRetry;
         this.promptInjectionGuard = promptInjectionGuard;
+        this.auditService = auditService;
         List<ToolCallback> callbacks = new ArrayList<>(List.of(ToolCallbacks.from(tools.toArray())));
         McpToolRegistry mcpRegistry = mcpToolRegistry.getIfAvailable();
         if (mcpRegistry != null) callbacks.addAll(mcpRegistry.toolCallbacks());
@@ -222,7 +242,7 @@ public class OpenAiCompatibleAiAdapter implements AiProviderPort {
                     messages.add(mapper.convertValue(am, Map.class));
                     // before_tool_call: blockiert ein Hook einen Aufruf, läuft kein Werkzeug
                     // dieses Batches — wie im Ollama-Adapter endet der Lauf mit einer Antwort.
-                    if (hookCallback != null && isBlockedByHook(toolNames, toolArgs)) {
+                    if (hookCallback != null && isBlockedByHook(toolNames, toolArgs, command.contextId())) {
                         finalContent = BLOCKED_BY_HOOK;
                         break;
                     }
@@ -234,6 +254,13 @@ public class OpenAiCompatibleAiAdapter implements AiProviderPort {
                         String tid = toolIds.get(j);
                         String result = executeTool(tname, targs);
                         invocations.add(new ToolInvocation(tname, targs, result));
+                        boolean available = isAvailableTool(tname);
+                        if (auditService != null) {
+                            auditService.recordBestEffort(AuditEventTypes.TOOL_CALL,
+                                    available ? AuditOutcome.ALLOWED : AuditOutcome.BLOCKED,
+                                    "agent", command.contextId(), tname,
+                                    Map.of("reason", available ? "executed" : "policy_or_unknown"));
+                        }
                         // Prompt-Injection-Schutz: Befund blockiert vor dem naechsten Modellaufruf.
                         if (promptInjectionGuard != null) {
                             PromptInjectionGuard.CheckResult toolCheck =
@@ -287,12 +314,27 @@ public class OpenAiCompatibleAiAdapter implements AiProviderPort {
     }
 
     /** Führt {@code before_tool_call} für den ganzen Batch aus; true, sobald ein Hook blockiert. */
-    private boolean isBlockedByHook(List<String> toolNames, List<String> toolArgs) {
+    private boolean isBlockedByHook(List<String> toolNames, List<String> toolArgs, String sessionId) {
         for (int i = 0; i < toolNames.size(); i++) {
             HookResult result = hookCallback.beforeToolCall(toolNames.get(i), toolArgs.get(i));
             if (!result.allowed()) {
                 log.info("Tool-Aufruf '{}' blockiert durch Hook '{}': {}", toolNames.get(i),
                         result.hookName(), result.output());
+                if (auditService != null) {
+                    auditService.recordBestEffort(AuditEventTypes.TOOL_CALL, AuditOutcome.BLOCKED,
+                            "agent", sessionId, toolNames.get(i),
+                            Map.of("reason", "hook", "hook",
+                                    result.hookName() == null ? "" : result.hookName()));
+                }
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private boolean isAvailableTool(String name) {
+        for (ToolCallback cb : toolCallbacks) {
+            if (cb.getToolDefinition().name().equals(name)) {
                 return true;
             }
         }

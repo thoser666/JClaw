@@ -1,5 +1,6 @@
 package biz.brumm.config.json5;
 
+import biz.brumm.domain.service.AuditService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -25,9 +26,10 @@ public class Json5ConfigWatcherConfiguration {
     private static final String CONFIG_FILE = "openclaw.json";
 
     @Bean
-    public Json5ConfigReloadService configReloadService(ConfigurableEnvironment environment) {
+    public Json5ConfigReloadService configReloadService(ConfigurableEnvironment environment,
+                                                        AuditService auditService) {
         Path configDir = determineConfigDir(environment);
-        return new Json5ConfigReloadService(environment, configDir, CONFIG_FILE);
+        return new Json5ConfigReloadService(environment, configDir, CONFIG_FILE, auditService);
     }
 
     @Bean

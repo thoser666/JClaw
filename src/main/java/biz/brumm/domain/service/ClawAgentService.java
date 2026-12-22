@@ -4,6 +4,8 @@ import biz.brumm.config.ClawAgentProperties;
 import biz.brumm.config.SkillProperties;
 import biz.brumm.domain.model.AgentCommand;
 import biz.brumm.domain.model.AgentResponse;
+import biz.brumm.domain.model.AuditEventTypes;
+import biz.brumm.domain.model.AuditOutcome;
 import biz.brumm.domain.model.Session;
 import biz.brumm.domain.model.SessionGoal;
 import biz.brumm.domain.model.Skill;
@@ -13,6 +15,7 @@ import biz.brumm.domain.port.out.PluginHookDispatcher;
 import biz.brumm.domain.port.out.SkillProvider;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import java.time.Instant;
@@ -40,11 +43,21 @@ public class ClawAgentService implements ExecuteTaskUseCase {
     private final SessionService sessionService;
     private final PluginHookDispatcher pluginHooks;
     private final GoalService goalService;
+    private final AuditService auditService;
 
     public ClawAgentService(AiProviderPort aiProviderPort, ClawAgentProperties properties,
                             SkillProperties skillProperties, SkillProvider skillProvider,
                             SessionService sessionService, PluginHookDispatcher pluginHooks,
                             GoalService goalService) {
+        this(aiProviderPort, properties, skillProperties, skillProvider, sessionService,
+                pluginHooks, goalService, null);
+    }
+
+    @Autowired
+    public ClawAgentService(AiProviderPort aiProviderPort, ClawAgentProperties properties,
+                            SkillProperties skillProperties, SkillProvider skillProvider,
+                            SessionService sessionService, PluginHookDispatcher pluginHooks,
+                            GoalService goalService, AuditService auditService) {
         this.aiProviderPort = aiProviderPort;
         this.properties = properties;
         this.skillProperties = skillProperties;
@@ -52,6 +65,7 @@ public class ClawAgentService implements ExecuteTaskUseCase {
         this.sessionService = sessionService;
         this.pluginHooks = pluginHooks;
         this.goalService = goalService;
+        this.auditService = auditService;
     }
 
     @Override
@@ -126,6 +140,12 @@ public class ClawAgentService implements ExecuteTaskUseCase {
         long budget = limitingGoal.get().tokenBudget();
         log.warn("Agent-Lauf für Session '{}' blockiert: Token-Budget des Ziels erreicht ({} von {} Tokens).",
                 sessionId, sessionTokens, budget);
+        if (auditService != null) {
+            auditService.recordBestEffort(AuditEventTypes.AGENT_BUDGET_EXCEEDED, AuditOutcome.BLOCKED,
+                    AuditService.SYSTEM_ACTOR, sessionId, "session:" + sessionId,
+                    Map.of("tokensUsed", String.valueOf(sessionTokens),
+                            "tokenBudget", String.valueOf(budget)));
+        }
         return Optional.of(new AgentResponse("Token-Budget des Ziels erreicht (" + sessionTokens + " von " + budget
                 + " Tokens verbraucht). Lauf ohne Modellaufruf abgebrochen.",
                 Instant.now(), List.of(), 0, sessionId));

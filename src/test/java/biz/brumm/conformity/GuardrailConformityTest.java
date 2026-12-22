@@ -1,10 +1,12 @@
 package biz.brumm.conformity;
 
+import biz.brumm.config.AuditProperties;
 import biz.brumm.config.AuthProperties;
 import biz.brumm.config.GuardrailProperties;
 import biz.brumm.config.PluginRuntimeProperties;
 import biz.brumm.config.PromptInjectionProperties;
 import biz.brumm.config.ToolPolicyProperties;
+import biz.brumm.domain.service.AuditService;
 import biz.brumm.domain.service.CredentialLeakGuard;
 import biz.brumm.domain.service.PromptInjectionGuard;
 import biz.brumm.domain.service.SecretEgressGuard;
@@ -38,6 +40,8 @@ class GuardrailConformityTest {
     private ToolPolicyProperties toolPolicy;
     @Autowired
     private PromptInjectionProperties promptInjection;
+    @Autowired
+    private AuditProperties audit;
 
     @Test
     void guardBeansAreWired() {
@@ -49,6 +53,9 @@ class GuardrailConformityTest {
                 .isNotNull();
         assertThat(context.getBean(PromptInjectionGuard.class))
                 .describedAs("PromptInjectionGuard muss als Bean verdrahtet sein.")
+                .isNotNull();
+        assertThat(context.getBean(AuditService.class))
+                .describedAs("AuditService muss als Bean verdrahtet sein.")
                 .isNotNull();
     }
 
@@ -75,6 +82,12 @@ class GuardrailConformityTest {
         assertThat(promptInjection.patterns())
                 .describedAs("Ohne explizite Konfiguration gibt es keine zusaetzlichen Muster.")
                 .isEmpty();
+        assertThat(audit.enabled())
+                .describedAs("Audit-Ledger darf nicht ohne explizite Freigabe aktiv sein.")
+                .isFalse();
+        assertThat(audit.retentionDays())
+                .describedAs("Ohne Konfiguration bleibt das Audit-Ledger unbegrenzt aufbewahrt.")
+                .isZero();
     }
 
     @Test

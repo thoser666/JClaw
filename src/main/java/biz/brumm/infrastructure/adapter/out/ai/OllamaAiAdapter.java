@@ -2,6 +2,8 @@ package biz.brumm.infrastructure.adapter.out.ai;
 
 import biz.brumm.domain.model.AgentCommand;
 import biz.brumm.domain.model.AgentResponse;
+import biz.brumm.domain.model.AuditEventTypes;
+import biz.brumm.domain.model.AuditOutcome;
 import biz.brumm.domain.model.CompactionResult;
 import biz.brumm.domain.model.HookResult;
 import biz.brumm.domain.model.TokenUsage;
@@ -11,6 +13,7 @@ import biz.brumm.domain.port.out.AiProviderPort;
 import biz.brumm.domain.port.out.HookCallback;
 import biz.brumm.domain.port.out.ToolPolicy;
 import biz.brumm.domain.service.AgentLoopLimitExceededException;
+import biz.brumm.domain.service.AuditService;
 import biz.brumm.domain.service.CompactionService;
 import biz.brumm.domain.service.MemoryVaultService;
 import biz.brumm.domain.service.PromptInjectionGuard;
@@ -72,6 +75,7 @@ public class OllamaAiAdapter implements AiProviderPort {
     private final ObjectProvider<NodeSidecarPluginRuntime> nodeSidecarPluginRuntimeProvider;
     private final ModelCallRetry modelCallRetry;
     private final PromptInjectionGuard promptInjectionGuard;
+    private final AuditService auditService;
     /** Letzte gemessene Prompt-Größe je Konversation: die echte Token-Last für die Compaction. */
     private final Map<String, Integer> measuredPromptSizes = new ConcurrentHashMap<>();
     /** Namen der Werkzeuge, die dem Modell angeboten werden (nach Tool-Policy). */
@@ -86,7 +90,19 @@ public class OllamaAiAdapter implements AiProviderPort {
                            ModelCallRetry modelCallRetry) {
         this(chatModel, toolCallingManager, tools, mcpToolRegistry, chatMemory, toolPolicy,
                 hookCallbackProvider, compactionServiceProvider, memoryVaultServiceProvider,
-                nodeSidecarPluginRuntimeProvider, modelCallRetry, null);
+                nodeSidecarPluginRuntimeProvider, modelCallRetry, null, null);
+    }
+
+    public OllamaAiAdapter(ChatModel chatModel, ToolCallingManager toolCallingManager, List<AgentTool> tools,
+                           ObjectProvider<McpToolRegistry> mcpToolRegistry, ChatMemory chatMemory,
+                           ToolPolicy toolPolicy, ObjectProvider<HookCallback> hookCallbackProvider,
+                           ObjectProvider<CompactionService> compactionServiceProvider,
+                           ObjectProvider<MemoryVaultService> memoryVaultServiceProvider,
+                           ObjectProvider<NodeSidecarPluginRuntime> nodeSidecarPluginRuntimeProvider,
+                           ModelCallRetry modelCallRetry, PromptInjectionGuard promptInjectionGuard) {
+        this(chatModel, toolCallingManager, tools, mcpToolRegistry, chatMemory, toolPolicy,
+                hookCallbackProvider, compactionServiceProvider, memoryVaultServiceProvider,
+                nodeSidecarPluginRuntimeProvider, modelCallRetry, promptInjectionGuard, null);
     }
 
     @org.springframework.beans.factory.annotation.Autowired
@@ -96,7 +112,8 @@ public class OllamaAiAdapter implements AiProviderPort {
                            ObjectProvider<CompactionService> compactionServiceProvider,
                            ObjectProvider<MemoryVaultService> memoryVaultServiceProvider,
                            ObjectProvider<NodeSidecarPluginRuntime> nodeSidecarPluginRuntimeProvider,
-                           ModelCallRetry modelCallRetry, PromptInjectionGuard promptInjectionGuard) {
+                           ModelCallRetry modelCallRetry, PromptInjectionGuard promptInjectionGuard,
+                           AuditService auditService) {
         this.chatModel = chatModel;
         this.toolCallingManager = toolCallingManager;
         this.chatMemory = chatMemory;
@@ -106,6 +123,7 @@ public class OllamaAiAdapter implements AiProviderPort {
         this.nodeSidecarPluginRuntimeProvider = nodeSidecarPluginRuntimeProvider;
         this.modelCallRetry = modelCallRetry;
         this.promptInjectionGuard = promptInjectionGuard;
+        this.auditService = auditService;
         List<ToolCallback> callbacks = new ArrayList<>(List.of(ToolCallbacks.from(tools.toArray())));
         McpToolRegistry mcpRegistry = mcpToolRegistry.getIfAvailable();
         if (mcpRegistry != null) {
@@ -234,6 +252,9 @@ public class OllamaAiAdapter implements AiProviderPort {
                     if (!hookResult.allowed()) {
                         log.info("Tool-Aufruf '{}' blockiert durch Hook '{}': {}", toolCall.name(),
                                 hookResult.hookName(), hookResult.output());
+                        auditToolCall(toolCall.name(), AuditOutcome.BLOCKED, command.contextId(),
+                                Map.of("reason", "hook", "hook",
+                                        hookResult.hookName() == null ? "" : hookResult.hookName()));
                         blocked = true;
                         break;
                     }
@@ -266,7 +287,7 @@ public class OllamaAiAdapter implements AiProviderPort {
                 nextInstructions = executeAvailableToolCalls(prompt, response, assistantMessage, resultsById);
             }
 
-            recordToolInvocations(toolCalls, resultsById, toolInvocations);
+            recordToolInvocations(toolCalls, resultsById, toolInvocations, command.contextId());
 
             // Prompt-Injection-Schutz: Tool-Ergebnisse pruefen, bevor sie zurueck ans Modell gehen.
             if (promptInjectionGuard != null) {
@@ -334,14 +355,25 @@ public class OllamaAiAdapter implements AiProviderPort {
     }
 
     private void recordToolInvocations(List<AssistantMessage.ToolCall> toolCalls, Map<String, String> resultsById,
-                                       List<ToolInvocation> target) {
+                                       List<ToolInvocation> target, String sessionId) {
         for (AssistantMessage.ToolCall toolCall : toolCalls) {
             String result = resolveResult(toolCall, resultsById);
             target.add(new ToolInvocation(toolCall.name(), toolCall.arguments(), result));
             log.info("Tool-Aufruf: {} (Argumente={}) -> {}", toolCall.name(), toolCall.arguments(), result);
+            boolean available = availableToolNames.contains(toolCall.name());
+            auditToolCall(toolCall.name(), available ? AuditOutcome.ALLOWED : AuditOutcome.BLOCKED, sessionId,
+                    Map.of("reason", available ? "executed" : "policy_or_unknown"));
             // tool_result_persist (OpenClaw): beobachtet nach dem Ausführen eines Plugin-Tools.
             dispatchPluginHook("tool_result_persist", Map.of("tool", toolCall.name(), "arguments", toolCall.arguments(),
                     "result", result));
+        }
+    }
+
+    private void auditToolCall(String toolName, AuditOutcome outcome, String sessionId,
+                               Map<String, String> metadata) {
+        if (auditService != null) {
+            auditService.recordBestEffort(AuditEventTypes.TOOL_CALL, outcome, "agent", sessionId,
+                    toolName, metadata);
         }
     }
 
