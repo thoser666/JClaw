@@ -81,6 +81,18 @@
             <version>3.0.0</version>
         </dependency>
 
+        <!-- Optionale OpenTelemetry-Integration (Issue #52): SDK und OTLP/HTTP-Exporter.
+             Standardmaessig deaktiviert (jclaw.observability.otel.enabled=false);
+             ohne Aktivierung wird kein Exporter erzeugt und keine Verbindung aufgebaut. -->
+        <dependency>
+            <groupId>io.opentelemetry</groupId>
+            <artifactId>opentelemetry-sdk</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>io.opentelemetry</groupId>
+            <artifactId>opentelemetry-exporter-otlp</artifactId>
+        </dependency>
+
         <dependency>
             <groupId>org.bouncycastle</groupId>
             <artifactId>bcprov-jdk18on</artifactId>
@@ -96,6 +108,11 @@
         <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-webmvc-test</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>io.opentelemetry</groupId>
+            <artifactId>opentelemetry-sdk-testing</artifactId>
             <scope>test</scope>
         </dependency>
     </dependencies>

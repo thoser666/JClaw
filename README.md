@@ -205,6 +205,24 @@ Die JSON5-Datei wird beim Start automatisch geladen und überschreibt Werte aus 
 | `jclaw.security.prompt-injection.patterns` | `-` (leer) | Optionale zusaetzliche Regex-Muster fuer Betreiber (Regel-IDs `CUSTOM-1` bis `CUSTOM-n`) |
 | `jclaw.security.audit.enabled` | `false` | Schaltet das persistente Audit-Ledger mit Hash-Kette frei (Deny-by-Default) |
 | `jclaw.security.audit.retention-days` | `0` | Aufbewahrung von Audit-Ereignissen in Tagen (`0` = unbegrenzt); aeltere Ereignisse werden kettenkonform als Praefix entfernt |
+| `jclaw.observability.otel.enabled` | `false` | Schaltet die optionale OpenTelemetry-Integration (Traces, Metriken, Logs per OTLP/HTTP) frei; `false` ist ein No-op ohne Exporter oder Netzwerkverbindung |
+| `jclaw.observability.otel.endpoint` | `http://localhost:4318` | OTLP/HTTP-Basis-URL des Collectors; Traces, Metriken und Logs werden unter `/v1/traces`, `/v1/metrics` und `/v1/logs` gesendet |
+| `jclaw.observability.otel.sample-rate` | `1.0` | Sampling-Rate fuer Traces, auf den Bereich `0.0` bis `1.0` begrenzt |
+| `jclaw.observability.otel.service-name` | `jclaw` | Wert fuer das OTel-Ressourcen-Attribut `service.name` |
+| `jclaw.observability.content-capture.enabled` | `false` | Strikte Opt-in-Erfassung von Prompt-/Completion-Inhalten und Tool-Argumenten/-Ergebnissen; standardmaessig aus |
+| `jclaw.observability.redaction.patterns` | `-` (leer) | Zusaetzliche Regex-Redaktionsmuster fuer Logs, Span- und Metrik-Attribute; ungueltige Muster brechen den Start ab |
+
+## Observability (Issue #52)
+
+Die OpenTelemetry-Integration ist optional und standardmaessig aus (`jclaw.observability.otel.enabled=false`).
+Ohne Aktivierung wird weder ein Exporter erzeugt noch eine OTLP-Verbindung aufgebaut.
+Mit `enabled=true` exportiert JClaw Traces, Metriken und strukturierte Logs per OTLP/HTTP an `jclaw.observability.otel.endpoint`.
+
+* **Traces:** Ein Span `agent.run` pro Agent-Lauf mit Kind-Spans `model.call` fuer Modellaufrufe und `tool.call` fuer jeden Tool-Aufruf (Dauer, Outcome/Fehlerart, Iterationen, Tool-Name, Token-Verbrauch). Fehler setzen den Span-Status auf `ERROR`, ohne Exception-Nachrichten zu exportieren.
+* **Metriken:** `jclaw.agent.runs` nach Outcome (`success`, `blocked`, `error`, `budget`), `jclaw.agent.run.duration`, `jclaw.model.calls`, `jclaw.model.call.duration`, `jclaw.model.tokens` (`type=prompt|completion`), `jclaw.tool.calls` und `jclaw.tool.call.duration` (Labels `tool` und `outcome`). Inhalte, Sender-IDs, Session-Keys und Thread-IDs sind keine Metrik-Labels.
+* **Logs:** Strukturierte OTel-Logs mit Event-Namen `agent.run`, `model.call` und `tool.call`; bestehende SLF4J-Logger bleiben nutzbar. Sicherheitsrelevante SLF4J-Logs (Tool-Argumente/-Ergebnisse, Prompts, Nachrichtenvorschauen) geben standardmaessig keine Inhalte mehr aus.
+* **Content-Erfassung:** `jclaw.observability.content-capture.enabled=false` (Default) verhindert, dass Prompts, Completion-Texte, Tool-Argumente/-Ergebnisse, Sender-IDs, Session-Keys oder Thread-IDs den Prozess ueber Traces, Metriken oder Logs verlassen; Trace-/Span-IDs bleiben zur Korrelation erhalten. Mit `true` werden diese Inhalte explizit erfasst, aber vor jedem Export immer redigiert.
+* **Redaktion:** Vor jedem Export werden bekannte Secrets aus dem `CredentialLeakGuard` (auch bei deaktiviertem Guardrail), eingebaute Secret-Muster (z. B. `sk-...`, `Bearer ...`, `api_key=...`) und die konfigurierten Muster unter `jclaw.observability.redaction.patterns` durch `[REDACTED]` ersetzt. Secrets bleiben auch bei aktivierter Content-Erfassung maskiert. Ungueltige Regex-Muster werden beim Start mit einer klaren Fehlermeldung abgelehnt.
 
 ## JSON5-Konfiguration (P2-01/P2-02)
 

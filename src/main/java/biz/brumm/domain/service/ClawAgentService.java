@@ -11,16 +11,19 @@ import biz.brumm.domain.model.RunBudget;
 import biz.brumm.domain.model.Session;
 import biz.brumm.domain.model.SessionGoal;
 import biz.brumm.domain.model.Skill;
+import biz.brumm.domain.model.TokenUsage;
 import biz.brumm.domain.port.in.ExecuteTaskUseCase;
 import biz.brumm.domain.port.out.AiProviderPort;
 import biz.brumm.domain.port.out.PluginHookDispatcher;
 import biz.brumm.domain.port.out.SkillProvider;
+import biz.brumm.domain.port.out.TelemetryPort;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import java.time.Instant;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -33,6 +36,16 @@ public class ClawAgentService implements ExecuteTaskUseCase {
     private static final String AGENT_NAME = "jclaw";
     private static final String META_AGENT = "agent";
     private static final String META_SESSION_ID = "sessionId";
+    private static final String META_ITERATIONS = "iterations";
+    private static final String ATTR_OUTCOME = "outcome";
+    private static final String ATTR_DURATION = "duration.ms";
+    private static final String TOKENS_PROMPT = "tokens.prompt";
+    private static final String TOKENS_COMPLETION = "tokens.completion";
+    private static final String TOKENS_TOTAL = "tokens.total";
+    private static final String CONTENT_PROMPT = "content.prompt";
+    private static final String CONTENT_COMPLETION = "content.completion";
+    private static final String AGENT_RUN_EVENT = "agent.run";
+    private static final String SUCCESS = "success";
 
     private static final String BASE_SYSTEM_PROMPT = """
             Du bist JClaw, ein autonomer und hochgradig strukturierter Software-Agent.
@@ -50,6 +63,7 @@ public class ClawAgentService implements ExecuteTaskUseCase {
     private final GoalService goalService;
     private final AuditService auditService;
     private final RunBudgetProperties runBudgetProperties;
+    private final TelemetryPort telemetry;
 
     public ClawAgentService(AiProviderPort aiProviderPort, ClawAgentProperties properties,
                             SkillProperties skillProperties, SkillProvider skillProvider,
@@ -67,12 +81,21 @@ public class ClawAgentService implements ExecuteTaskUseCase {
                 pluginHooks, goalService, auditService, RunBudgetProperties.defaults());
     }
 
-    @Autowired
     public ClawAgentService(AiProviderPort aiProviderPort, ClawAgentProperties properties,
                             SkillProperties skillProperties, SkillProvider skillProvider,
                             SessionService sessionService, PluginHookDispatcher pluginHooks,
                             GoalService goalService, AuditService auditService,
                             RunBudgetProperties runBudgetProperties) {
+        this(aiProviderPort, properties, skillProperties, skillProvider, sessionService,
+                pluginHooks, goalService, auditService, runBudgetProperties, TelemetryPort.noop());
+    }
+
+    @Autowired
+    public ClawAgentService(AiProviderPort aiProviderPort, ClawAgentProperties properties,
+                            SkillProperties skillProperties, SkillProvider skillProvider,
+                            SessionService sessionService, PluginHookDispatcher pluginHooks,
+                            GoalService goalService, AuditService auditService,
+                            RunBudgetProperties runBudgetProperties, TelemetryPort telemetry) {
         this.aiProviderPort = aiProviderPort;
         this.properties = properties;
         this.skillProperties = skillProperties;
@@ -83,10 +106,35 @@ public class ClawAgentService implements ExecuteTaskUseCase {
         this.auditService = auditService;
         this.runBudgetProperties = runBudgetProperties == null
                 ? RunBudgetProperties.defaults() : runBudgetProperties;
+        this.telemetry = telemetry == null ? TelemetryPort.noop() : telemetry;
     }
 
     @Override
     public AgentResponse handle(AgentCommand command) {
+        long start = System.nanoTime();
+        TelemetryPort.SpanHandle span = telemetry.startAgentRun();
+        String outcome = SUCCESS;
+        AgentResponse response = null;
+        try {
+            response = handleRun(command);
+            if (response.iterations() == 0) {
+                outcome = "blocked";
+            }
+            return response;
+        } catch (RunBudgetExceededException e) {
+            outcome = "budget";
+            span.setError(e);
+            throw e;
+        } catch (RuntimeException | Error e) {
+            outcome = "error";
+            span.setError(e);
+            throw e;
+        } finally {
+            finishAgentRun(span, start, outcome, response, command);
+        }
+    }
+
+    private AgentResponse handleRun(AgentCommand command) {
         RunBudget runBudget = runBudgetProperties.newBudget();
         String effectiveContextId = command.contextId();
         String sessionId = null;
@@ -140,13 +188,48 @@ public class ClawAgentService implements ExecuteTaskUseCase {
             // agent_end (OpenClaw): beobachtet nach Abschluss des Agent-Laufs.
             pluginHooks.dispatch("agent_end",
                     Map.of(META_AGENT, AGENT_NAME, META_SESSION_ID, sessionId == null ? "" : sessionId,
-                            "iterations", finalResponse.iterations(),
+                            META_ITERATIONS, finalResponse.iterations(),
                             "timestamp", Instant.now().toString()));
             return finalResponse;
         } catch (RunBudgetExceededException e) {
             auditRunBudgetExceeded(sessionId, e);
             throw new RunBudgetExceededException(e, "Agent-Lauf");
         }
+    }
+
+    private void finishAgentRun(TelemetryPort.SpanHandle span, long startNanos, String outcome,
+                                AgentResponse response, AgentCommand command) {
+        int iterations = response == null ? 0 : response.iterations();
+        TokenUsage usage = response == null ? TokenUsage.NONE : response.usage();
+        long elapsed = System.nanoTime() - startNanos;
+        String prompt = command == null ? null : command.prompt();
+        String completion = response == null ? null : response.content();
+        span.setAttribute(ATTR_OUTCOME, outcome);
+        span.setAttribute(META_ITERATIONS, iterations);
+        span.setAttribute(TOKENS_PROMPT, usage.promptTokens());
+        span.setAttribute(TOKENS_COMPLETION, usage.completionTokens());
+        span.setAttribute(TOKENS_TOTAL, usage.totalTokens());
+        span.setContent(CONTENT_PROMPT, prompt);
+        span.setContent(CONTENT_COMPLETION, completion);
+        telemetry.recordAgentRun(outcome, elapsed, iterations, usage);
+        Map<String, Object> attrs = new LinkedHashMap<>();
+        attrs.put(ATTR_OUTCOME, outcome);
+        attrs.put(META_ITERATIONS, iterations);
+        attrs.put(ATTR_DURATION, elapsed / 1_000_000.0);
+        attrs.put(TOKENS_PROMPT, usage.promptTokens());
+        attrs.put(TOKENS_COMPLETION, usage.completionTokens());
+        attrs.put(TOKENS_TOTAL, usage.totalTokens());
+        Map<String, String> content = new LinkedHashMap<>();
+        if (prompt != null) {
+            content.put(CONTENT_PROMPT, prompt);
+        }
+        if (completion != null) {
+            content.put(CONTENT_COMPLETION, completion);
+        }
+        TelemetryPort.LogLevel level = SUCCESS.equals(outcome)
+                ? TelemetryPort.LogLevel.INFO : TelemetryPort.LogLevel.WARN;
+        telemetry.logEvent(level, AGENT_RUN_EVENT, attrs, content);
+        span.end();
     }
 
     private void auditRunBudgetExceeded(String sessionId, RunBudgetExceededException e) {

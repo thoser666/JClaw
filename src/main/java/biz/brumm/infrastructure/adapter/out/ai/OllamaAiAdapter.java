@@ -12,6 +12,7 @@ import biz.brumm.domain.model.ToolInvocation;
 import biz.brumm.domain.port.out.AgentTool;
 import biz.brumm.domain.port.out.AiProviderPort;
 import biz.brumm.domain.port.out.HookCallback;
+import biz.brumm.domain.port.out.TelemetryPort;
 import biz.brumm.domain.port.out.ToolPolicy;
 import biz.brumm.domain.service.AgentLoopLimitExceededException;
 import biz.brumm.domain.service.AuditService;
@@ -80,6 +81,7 @@ public class OllamaAiAdapter implements AiProviderPort {
     private final PromptInjectionGuard promptInjectionGuard;
     private final AuditService auditService;
     private final RunBudgetProperties runBudgetProperties;
+    private final TelemetryPort telemetry;
     /** Letzte gemessene Prompt-Größe je Konversation: die echte Token-Last für die Compaction. */
     private final Map<String, Integer> measuredPromptSizes = new ConcurrentHashMap<>();
     /** Namen der Werkzeuge, die dem Modell angeboten werden (nach Tool-Policy). */
@@ -124,7 +126,6 @@ public class OllamaAiAdapter implements AiProviderPort {
                 RunBudgetProperties.defaults());
     }
 
-    @org.springframework.beans.factory.annotation.Autowired
     @SuppressWarnings({"deprecation", "java:S1874"})
     public OllamaAiAdapter(ChatModel chatModel, ToolCallingManager toolCallingManager, List<AgentTool> tools,
                            ObjectProvider<McpToolRegistry> mcpToolRegistry, ChatMemory chatMemory,
@@ -134,6 +135,23 @@ public class OllamaAiAdapter implements AiProviderPort {
                            ObjectProvider<NodeSidecarPluginRuntime> nodeSidecarPluginRuntimeProvider,
                            ModelCallRetry modelCallRetry, PromptInjectionGuard promptInjectionGuard,
                            AuditService auditService, RunBudgetProperties runBudgetProperties) {
+        this(chatModel, toolCallingManager, tools, mcpToolRegistry, chatMemory, toolPolicy,
+                hookCallbackProvider, compactionServiceProvider, memoryVaultServiceProvider,
+                nodeSidecarPluginRuntimeProvider, modelCallRetry, promptInjectionGuard, auditService,
+                runBudgetProperties, TelemetryPort.noop());
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    @SuppressWarnings({"deprecation", "java:S1874"})
+    public OllamaAiAdapter(ChatModel chatModel, ToolCallingManager toolCallingManager, List<AgentTool> tools,
+                           ObjectProvider<McpToolRegistry> mcpToolRegistry, ChatMemory chatMemory,
+                           ToolPolicy toolPolicy, ObjectProvider<HookCallback> hookCallbackProvider,
+                           ObjectProvider<CompactionService> compactionServiceProvider,
+                           ObjectProvider<MemoryVaultService> memoryVaultServiceProvider,
+                           ObjectProvider<NodeSidecarPluginRuntime> nodeSidecarPluginRuntimeProvider,
+                           ModelCallRetry modelCallRetry, PromptInjectionGuard promptInjectionGuard,
+                           AuditService auditService, RunBudgetProperties runBudgetProperties,
+                           TelemetryPort telemetry) {
         this.chatModel = chatModel;
         this.toolCallingManager = toolCallingManager;
         this.chatMemory = chatMemory;
@@ -146,6 +164,7 @@ public class OllamaAiAdapter implements AiProviderPort {
         this.auditService = auditService;
         this.runBudgetProperties = runBudgetProperties == null
                 ? RunBudgetProperties.defaults() : runBudgetProperties;
+        this.telemetry = telemetry == null ? TelemetryPort.noop() : telemetry;
         List<ToolCallback> callbacks = new ArrayList<>(List.of(ToolCallbacks.from(tools.toArray())));
         McpToolRegistry mcpRegistry = mcpToolRegistry.getIfAvailable();
         if (mcpRegistry != null) {
@@ -156,7 +175,7 @@ public class OllamaAiAdapter implements AiProviderPort {
             callbacks.addAll(pluginRuntime.toolCallbacks());
         }
         this.toolCallbacks = filterByPolicy(callbacks, toolPolicy).stream()
-                .map(callback -> (ToolCallback) new BudgetedToolCallback(callback))
+                .map(callback -> (ToolCallback) new BudgetedToolCallback(callback, this.telemetry))
                 .toList();
         this.availableToolNames = this.toolCallbacks.stream()
                 .map(callback -> callback.getToolDefinition().name())
@@ -218,8 +237,9 @@ public class OllamaAiAdapter implements AiProviderPort {
                 }
                 budget.beforeModelCall();
                 List<Message> historyToCompact = history;
-                CompactionResult result = modelCallRetry.call("Compaction",
-                        () -> compactionService.compact(historyToCompact));
+                CompactionResult result = ModelCallTelemetry.call(telemetry, "ollama",
+                        () -> modelCallRetry.call("Compaction", () -> compactionService.compact(historyToCompact)),
+                        compaction -> TokenUsage.NONE);
                 budget.afterModelCall(0);
                 log.info("Compaction angewendet: {} entfernt, {} behalten.",
                         result.messagesRemoved(), result.messagesRetained());
@@ -252,7 +272,9 @@ public class OllamaAiAdapter implements AiProviderPort {
         for (; iterations < maxIterations; iterations++) {
             budget.beforeModelCall();
             Prompt currentPrompt = prompt;
-            ChatResponse response = modelCallRetry.call("Ollama-Chat", () -> chatModel.call(currentPrompt));
+            ChatResponse response = ModelCallTelemetry.call(telemetry, "ollama",
+                    () -> modelCallRetry.call("Ollama-Chat", () -> chatModel.call(currentPrompt)),
+                    OllamaAiAdapter::usageOf);
             TokenUsage callUsage = usageOf(response);
             usage = usage.plus(callUsage);
             budget.afterModelCall(callUsage.totalTokens());
@@ -394,7 +416,7 @@ public class OllamaAiAdapter implements AiProviderPort {
         for (AssistantMessage.ToolCall toolCall : toolCalls) {
             String result = resolveResult(toolCall, resultsById);
             target.add(new ToolInvocation(toolCall.name(), toolCall.arguments(), result));
-            log.info("Tool-Aufruf: {} (Argumente={}) -> {}", toolCall.name(), toolCall.arguments(), result);
+            log.info("Tool-Aufruf abgeschlossen: {}", toolCall.name());
             boolean available = availableToolNames.contains(toolCall.name());
             auditToolCall(toolCall.name(), available ? AuditOutcome.ALLOWED : AuditOutcome.BLOCKED, sessionId,
                     Map.of("reason", available ? "executed" : "policy_or_unknown"));

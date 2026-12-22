@@ -55,8 +55,7 @@ public class SpawnAgentTool implements AgentTool {
                 budget.beforeSubAgentStart();
             }
             DEPTH.set(currentDepth + 1);
-            log.info("Sub-Agent gestartet (Tiefe {}/{}): prompt='{}', contextId='{}'",
-                    currentDepth + 1, maxDepth, truncate(prompt, 80), contextId);
+            log.info("Sub-Agent gestartet (Tiefe {}/{}).", currentDepth + 1, maxDepth);
 
             AgentCommand command = new AgentCommand(prompt,
                     (contextId != null && !contextId.isBlank()) ? contextId : null, budget);
@@ -83,8 +82,4 @@ public class SpawnAgentTool implements AgentTool {
                 """;
     }
 
-    private static String truncate(String text, int maxLen) {
-        if (text == null) return "";
-        return text.length() <= maxLen ? text : text.substring(0, maxLen) + "…";
-    }
 }

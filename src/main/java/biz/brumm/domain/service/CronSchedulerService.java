@@ -70,8 +70,7 @@ public class CronSchedulerService {
      * Führt einen einzelnen Job aus (manuell oder durch Scheduler).
      */
     public void executeJob(CronJob job) {
-        log.info("CronJob '{}' wird ausgeführt (Prompt: {}).", job.name(),
-                job.prompt().length() > 50 ? job.prompt().substring(0, 50) + "..." : job.prompt());
+        log.info("CronJob '{}' wird ausgeführt.", job.name());
 
         Instant now = Instant.now();
         try {
