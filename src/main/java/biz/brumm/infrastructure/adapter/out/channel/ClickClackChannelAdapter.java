@@ -176,10 +176,11 @@ public class ClickClackChannelAdapter implements ChannelAdapter {
     @Override
     public void stopReceiving(Channel channel) {
         ChannelIngressMonitor.IngressSession session = sessions.remove(channel.id());
-        if (session != null) {
-            session.stop();
-            log.info("ClickClack-Empfang fuer Channel '{}' gestoppt.", channel.name());
+        if (session == null) {
+            return;
         }
+        session.close();
+        log.info("ClickClack-Empfang fuer Channel '{}' gestoppt.", channel.name());
     }
 
     /**

@@ -45,6 +45,7 @@ public class CredentialLeakGuard {
      * Frischt die Liste bekannter Secrets auf (explizit konfigurierte + aller
      * Channel-Config-Secrets). Wird beim Start und nach Channel-Änderungen aufgerufen.
      */
+    @SuppressWarnings("SuspiciousMethodCalls")
     public void refresh() {
         Set<String> secrets = new LinkedHashSet<>(properties.secrets());
         if (channelStore != null) {

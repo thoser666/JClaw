@@ -76,6 +76,8 @@ public class BackgroundTaskRestController {
         return emitter;
     }
 
+    // Bewusstes SSE-Intervall-Polling; Thread.sleep begrenzt die Abfragefrequenz.
+    @SuppressWarnings("BusyWait")
     private void pollUntilTerminal(SseEmitter emitter, String id) {
         try {
             while (true) {

@@ -375,6 +375,7 @@ public class DiscordChannelAdapter implements ChannelMediaAdapter {
         void close() throws Exception;
     }
 
+    @SuppressWarnings({"resource"})
     private static SessionHandle connectSocket(String webSocketUrl, SocketMessageHandler handler)
             throws Exception {
         WebSocketContainer container = ContainerProvider.getWebSocketContainer();

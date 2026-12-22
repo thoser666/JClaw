@@ -209,7 +209,7 @@ public class BuzzChannelAdapter implements ChannelAdapter {
     public void stopReceiving(Channel channel) {
         ChannelIngressMonitor.IngressSession session = sessions.remove(channel.id());
         if (session != null) {
-            session.stop();
+            session.close();
             log.info("Buzz-Empfang fuer Channel '{}' gestoppt.", channel.name());
         }
     }
@@ -450,6 +450,7 @@ public class BuzzChannelAdapter implements ChannelAdapter {
 
     private static SessionHandle connectSocket(String webSocketUrl, SocketMessageHandler handler)
             throws Exception {
+        //noinspection resource
         Session session = ContainerProvider.getWebSocketContainer()
                 .connectToServer(new ClientEndpointImpl(handler), URI.create(webSocketUrl));
         return new SessionHandle() {
@@ -522,12 +523,12 @@ public class BuzzChannelAdapter implements ChannelAdapter {
 
         @Override
         public void onMessage(String rawMessage) {
-            frames.offer(rawMessage);
+            frames.add(rawMessage);
         }
 
         @Override
         public void onClose() {
-            frames.offer(CLOSE_SENTINEL);
+            frames.add(CLOSE_SENTINEL);
         }
     }
 

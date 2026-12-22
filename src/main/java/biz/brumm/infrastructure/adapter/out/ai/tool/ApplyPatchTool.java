@@ -9,6 +9,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 
 /**
@@ -53,11 +54,7 @@ public class ApplyPatchTool implements AgentTool {
 
     private List<String> toLines(String patch) {
         String normalized = patch.replace("\r\n", "\n").replace('\r', '\n');
-        List<String> lines = new ArrayList<>();
-        for (String part : normalized.split("\n", -1)) {
-            lines.add(part);
-        }
-        return lines;
+        return new ArrayList<>(Arrays.asList(normalized.split("\n", -1)));
     }
 
     private List<FileOperation> parse(List<String> lines) {
@@ -74,6 +71,7 @@ public class ApplyPatchTool implements AgentTool {
             if (line.startsWith("*** ")) {
                 if (line.equals(END)) {
                     index++;
+                    //noinspection WhileCanBeDoWhile
                     while (index < lines.size() && lines.get(index).isBlank()) {
                         index++;
                     }
@@ -88,11 +86,11 @@ public class ApplyPatchTool implements AgentTool {
                 }
                 String path = line.substring(line.indexOf(":") + 1).strip();
                 index++;
-                List<String> body = new ArrayList<>();
+                int bodyStart = index;
                 while (index < lines.size() && !lines.get(index).startsWith("*** ")) {
-                    body.add(lines.get(index));
                     index++;
                 }
+                List<String> body = new ArrayList<>(lines.subList(bodyStart, index));
                 operations.add(new FileOperation(type, path, body));
             } else if (line.isBlank()) {
                 index++;

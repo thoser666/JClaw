@@ -97,6 +97,7 @@ public class NodeSidecarBridge implements Closeable {
     private final AtomicBoolean closed = new AtomicBoolean();
     private final AtomicLong nextId = new AtomicLong(1);
     private final Map<Long, CompletableFuture<JsonRpcMessage>> pending = new ConcurrentHashMap<>();
+    private final Object stdinLock = new Object();
 
     private volatile Process process;
     private volatile BufferedWriter stdin;
@@ -320,7 +321,7 @@ public class NodeSidecarBridge implements Closeable {
         CompletableFuture<JsonRpcMessage> future = new CompletableFuture<>();
         pending.put(id, future);
         try {
-            synchronized (stdin) {
+            synchronized (stdinLock) {
                 stdin.write(codec.encode(JsonRpcMessage.request(id, method, params)));
                 stdin.flush();
             }
@@ -569,8 +570,11 @@ public class NodeSidecarBridge implements Closeable {
     }
 
     private void closeProcess() {
-        BufferedWriter writer = stdin;
-        stdin = null;
+        BufferedWriter writer;
+        synchronized (stdinLock) {
+            writer = stdin;
+            stdin = null;
+        }
         if (writer != null) {
             try {
                 writer.close();

@@ -5,15 +5,19 @@ import biz.brumm.domain.model.CompactionResult;
 import biz.brumm.domain.service.CompactionService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.Message;
 import org.springframework.ai.chat.messages.SystemMessage;
 import org.springframework.ai.chat.messages.UserMessage;
 import org.springframework.ai.chat.model.ChatModel;
+import org.springframework.ai.chat.model.ChatResponse;
+import org.springframework.ai.chat.model.Generation;
 import org.springframework.ai.chat.prompt.Prompt;
 import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 import java.util.stream.Collectors;
 
 /**
@@ -100,10 +104,19 @@ public class LlmCompactionService implements CompactionService {
                     new SystemMessage(properties.summaryPrompt()),
                     new UserMessage(conversationText)
             );
-            return chatModel.call(new Prompt(summaryPrompt))
-                    .getResult()
-                    .getOutput()
-                    .getText();
+            ChatResponse response = chatModel.call(new Prompt(summaryPrompt));
+            String summary = response.getResults().stream()
+                    .findFirst()
+                    .map(Generation::getOutput)
+                    .filter(Objects::nonNull)
+                    .map(AssistantMessage::getText)
+                    .map(text -> Objects.requireNonNullElse(text, ""))
+                    .orElse("");
+            if (summary.isBlank()) {
+                log.warn("Compaction-Zusammenfassung fehlgeschlagen: leere Antwort.");
+                return "Zusammenfassung nicht verfügbar.";
+            }
+            return summary;
         } catch (Exception e) {
             log.warn("Compaction-Zusammenfassung fehlgeschlagen: {}. Behalte alte Nachrichten.", e.getMessage());
             return "Zusammenfassung nicht verfügbar.";

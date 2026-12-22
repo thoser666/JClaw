@@ -67,6 +67,7 @@ public class MemoryVaultWatcher implements AutoCloseable {
         executor.submit(this::watchLoop);
     }
 
+    @SuppressWarnings({"BusyWait"})
     private void watchLoop() {
         while (running.get()) {
             try {
@@ -123,7 +124,8 @@ public class MemoryVaultWatcher implements AutoCloseable {
         running.set(false);
         executor.shutdownNow();
         try {
-            executor.awaitTermination(2, TimeUnit.SECONDS);
+            boolean stopped = executor.awaitTermination(2, TimeUnit.SECONDS);
+            log.debug("Memory-Vault-Überwachung beendet: {}", stopped);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }

@@ -134,6 +134,16 @@ class LlmCompactionServiceTest {
         assertThat(result.compactedMessages()).hasSize(5);
     }
 
+    @Test
+    void compactHandlesEmptySummaryResponse() {
+        ChatResponse emptyResponse = new ChatResponse(List.of());
+        when(chatModel.call(any(Prompt.class))).thenReturn(emptyResponse);
+        CompactionService service = new LlmCompactionService(chatModel,
+                new CompactionProperties(true, 5, 2, "Fasse zusammen.", 0));
+
+        assertThat(service.compact(createMessages(10)).summary()).endsWith("nicht verfügbar.");
+    }
+
     private List<Message> createMessages(int count) {
         List<Message> messages = new ArrayList<>();
         for (int i = 0; i < count; i++) {

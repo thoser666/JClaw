@@ -129,8 +129,7 @@ public class OllamaAiAdapter implements AiProviderPort {
         // before_model_resolve (OpenClaw): beobachtet vor der Modell-/Provider-Auswahl.
         dispatchPluginHook("before_model_resolve", Map.<String, Object>of(
                 "sessionId", command.contextId() == null ? "" : command.contextId(),
-                "model", chatModel.getOptions() != null && chatModel.getOptions().getModel() != null
-                        ? chatModel.getOptions().getModel() : "unknown",
+                "model", Objects.requireNonNullElse(chatModel.getOptions().getModel(), "unknown"),
                 "provider", "ollama"));
 
         List<Message> messages = new ArrayList<>();
@@ -141,7 +140,7 @@ public class OllamaAiAdapter implements AiProviderPort {
             if (compactionService != null && compactionService.isCompactionNeeded(history, measuredPromptTokens)) {
                 // Writer-Trigger (P4-02): vollständige Konversation vor der Kompression
                 // als Memory-Asset persistieren (H2 bleibt Quelle der Wahrheit).
-                if (memoryVaultService != null && command.contextId() != null && !command.contextId().isBlank()) {
+                if (memoryVaultService != null) {
                     boolean stored = memoryVaultService.syncConversation(command.contextId());
                     log.info("Memory-Vault-Writer-Trigger vor Compaction: contextId={}, stored={}.",
                             command.contextId(), stored);
@@ -185,7 +184,8 @@ public class OllamaAiAdapter implements AiProviderPort {
             if (callUsage.promptTokens() > 0) {
                 lastPromptTokens = callUsage.promptTokens();
             }
-            AssistantMessage assistantMessage = response.getResult().getOutput();
+            AssistantMessage assistantMessage = Objects.requireNonNull(
+                    response.getResult().getOutput(), "Ollama-Antwort enthält keine AssistantMessage.");
 
             if (!assistantMessage.hasToolCalls()) {
                 log.info("Agent abgeschlossen nach {} Iteration(en) und {} Tool-Aufruf(en).",
@@ -221,7 +221,7 @@ public class OllamaAiAdapter implements AiProviderPort {
             List<AssistantMessage.ToolCall> toolCalls = assistantMessage.getToolCalls();
             List<String> unavailableTools = toolCalls.stream()
                     .map(AssistantMessage.ToolCall::name)
-                    .filter(name -> !availableToolNames.contains(name))
+                    .filter(name -> availableToolNames.stream().noneMatch(toolName -> toolName.equals(name)))
                     .distinct()
                     .toList();
 
@@ -257,13 +257,11 @@ public class OllamaAiAdapter implements AiProviderPort {
 
     /**
      * Liest den vom Provider gemeldeten Verbrauch (Ollama: {@code prompt_eval_count}/{@code eval_count}).
-     * Spring AI liefert ohne Angabe eine {@code EmptyUsage} mit Null-Werten, daher die Vorsichtung.
+     * Spring AI liefert ohne Angabe eine {@code EmptyUsage} mit 0-Werten.
      */
     private static TokenUsage usageOf(ChatResponse response) {
         Usage usage = response.getMetadata().getUsage();
-        return new TokenUsage(
-                Objects.requireNonNullElse(usage.getPromptTokens(), 0),
-                Objects.requireNonNullElse(usage.getCompletionTokens(), 0));
+        return new TokenUsage(usage.getPromptTokens(), usage.getCompletionTokens());
     }
 
     /** Merkt sich die gemessene Prompt-Größe, damit die nächste Compaction-Prüfung echte Tokens nutzt. */
