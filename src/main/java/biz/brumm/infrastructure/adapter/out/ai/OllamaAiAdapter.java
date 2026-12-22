@@ -184,8 +184,9 @@ public class OllamaAiAdapter implements AiProviderPort {
             if (callUsage.promptTokens() > 0) {
                 lastPromptTokens = callUsage.promptTokens();
             }
-            AssistantMessage assistantMessage = Objects.requireNonNull(
-                    response.getResult().getOutput(), "Ollama-Antwort enthält keine AssistantMessage.");
+            Generation result = Objects.requireNonNull(
+                    response.getResult(), "Ollama-Antwort enthält kein Ergebnis.");
+            AssistantMessage assistantMessage = result.getOutput();
 
             if (!assistantMessage.hasToolCalls()) {
                 log.info("Agent abgeschlossen nach {} Iteration(en) und {} Tool-Aufruf(en).",
