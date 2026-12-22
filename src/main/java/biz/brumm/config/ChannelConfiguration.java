@@ -5,6 +5,7 @@ import biz.brumm.domain.port.out.ChannelStore;
 import biz.brumm.domain.port.out.PluginHookDispatcher;
 import biz.brumm.domain.service.ChannelService;
 import biz.brumm.domain.service.CredentialLeakGuard;
+import biz.brumm.domain.service.PromptInjectionGuard;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
@@ -22,7 +23,9 @@ public class ChannelConfiguration {
     public ChannelService channelService(ChannelStore channelStore,
                                           List<ChannelAdapter> adapters,
                                           CredentialLeakGuard credentialLeakGuard,
-                                          PluginHookDispatcher pluginHooks) {
-        return new ChannelService(channelStore, adapters, credentialLeakGuard, pluginHooks);
+                                          PluginHookDispatcher pluginHooks,
+                                          PromptInjectionGuard promptInjectionGuard) {
+        return new ChannelService(channelStore, adapters, credentialLeakGuard, pluginHooks,
+                promptInjectionGuard);
     }
 }

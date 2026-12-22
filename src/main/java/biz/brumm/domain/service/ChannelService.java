@@ -20,13 +20,21 @@ public class ChannelService {
     private final ChannelStore channelStore;
     private final CredentialLeakGuard credentialLeakGuard;
     private final PluginHookDispatcher pluginHooks;
+    private final PromptInjectionGuard promptInjectionGuard;
     private final Map<ChannelType, ChannelAdapter> adapters = new EnumMap<>(ChannelType.class);
 
     public ChannelService(ChannelStore channelStore, List<ChannelAdapter> adapterList,
                           CredentialLeakGuard credentialLeakGuard, PluginHookDispatcher pluginHooks) {
+        this(channelStore, adapterList, credentialLeakGuard, pluginHooks, null);
+    }
+
+    public ChannelService(ChannelStore channelStore, List<ChannelAdapter> adapterList,
+                          CredentialLeakGuard credentialLeakGuard, PluginHookDispatcher pluginHooks,
+                          PromptInjectionGuard promptInjectionGuard) {
         this.channelStore = channelStore;
         this.credentialLeakGuard = credentialLeakGuard;
         this.pluginHooks = pluginHooks;
+        this.promptInjectionGuard = promptInjectionGuard;
         for (ChannelAdapter adapter : adapterList) {
             adapters.put(adapter.channelType(), adapter);
             registriert(adapter.channelType());
@@ -163,7 +171,12 @@ public class ChannelService {
 
     // --- Eingehende Nachricht verarbeiten ---
 
-    public void handleInbound(ChannelMessage message) {
+    /**
+     * Verarbeitet eine eingehende Nachricht. Gibt {@code false} zurueck, wenn ein Hook oder
+     * der Prompt-Injection-Schutz (Modus {@code block}) die Nachricht verwirft; dann wird sie
+     * nicht gespeichert und nicht weiterverarbeitet.
+     */
+    public boolean handleInbound(ChannelMessage message) {
         // message_received (OpenClaw): blockbarer Hook — blockiert, wird die Nachricht
         // verworfen (nicht gespeichert, nicht weiterverarbeitet).
         PluginHookDispatcher.HookOutcome received = pluginHooks.dispatch("message_received",
@@ -173,12 +186,21 @@ public class ChannelService {
         if (received.blocked()) {
             log.warn("Eingehende Nachricht auf '{}' verworfen (message_received-Hook blockiert): {}",
                     message.channelId(), received.message());
-            return;
+            return false;
+        }
+        if (promptInjectionGuard != null) {
+            PromptInjectionGuard.CheckResult check =
+                    promptInjectionGuard.check("channel:" + message.channelId(), message.content());
+            if (check.blocked()) {
+                log.warn("Eingehende Nachricht auf '{}' blockiert (Prompt-Injection-Schutz).", message.channelId());
+                return false;
+            }
         }
         channelStore.saveMessage(message);
         String preview = credentialLeakGuard.redact(message.content());
         log.info("Eingehende Nachricht auf '{}': {}", message.channelId(),
                 preview.length() > 50 ? preview.substring(0, 50) + "..." : preview);
+        return true;
     }
 
     // --- Bindungen ---

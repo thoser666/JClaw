@@ -13,6 +13,7 @@ import biz.brumm.domain.port.out.ToolPolicy;
 import biz.brumm.domain.service.AgentLoopLimitExceededException;
 import biz.brumm.domain.service.CompactionService;
 import biz.brumm.domain.service.MemoryVaultService;
+import biz.brumm.domain.service.PromptInjectionGuard;
 import biz.brumm.infrastructure.adapter.out.plugin.NodeSidecarPluginRuntime;
 import biz.brumm.infrastructure.mcp.McpToolRegistry;
 import org.slf4j.Logger;
@@ -70,6 +71,7 @@ public class OllamaAiAdapter implements AiProviderPort {
     private final MemoryVaultService memoryVaultService;
     private final ObjectProvider<NodeSidecarPluginRuntime> nodeSidecarPluginRuntimeProvider;
     private final ModelCallRetry modelCallRetry;
+    private final PromptInjectionGuard promptInjectionGuard;
     /** Letzte gemessene Prompt-Größe je Konversation: die echte Token-Last für die Compaction. */
     private final Map<String, Integer> measuredPromptSizes = new ConcurrentHashMap<>();
     /** Namen der Werkzeuge, die dem Modell angeboten werden (nach Tool-Policy). */
@@ -82,6 +84,19 @@ public class OllamaAiAdapter implements AiProviderPort {
                            ObjectProvider<MemoryVaultService> memoryVaultServiceProvider,
                            ObjectProvider<NodeSidecarPluginRuntime> nodeSidecarPluginRuntimeProvider,
                            ModelCallRetry modelCallRetry) {
+        this(chatModel, toolCallingManager, tools, mcpToolRegistry, chatMemory, toolPolicy,
+                hookCallbackProvider, compactionServiceProvider, memoryVaultServiceProvider,
+                nodeSidecarPluginRuntimeProvider, modelCallRetry, null);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public OllamaAiAdapter(ChatModel chatModel, ToolCallingManager toolCallingManager, List<AgentTool> tools,
+                           ObjectProvider<McpToolRegistry> mcpToolRegistry, ChatMemory chatMemory,
+                           ToolPolicy toolPolicy, ObjectProvider<HookCallback> hookCallbackProvider,
+                           ObjectProvider<CompactionService> compactionServiceProvider,
+                           ObjectProvider<MemoryVaultService> memoryVaultServiceProvider,
+                           ObjectProvider<NodeSidecarPluginRuntime> nodeSidecarPluginRuntimeProvider,
+                           ModelCallRetry modelCallRetry, PromptInjectionGuard promptInjectionGuard) {
         this.chatModel = chatModel;
         this.toolCallingManager = toolCallingManager;
         this.chatMemory = chatMemory;
@@ -90,6 +105,7 @@ public class OllamaAiAdapter implements AiProviderPort {
         this.memoryVaultService = memoryVaultServiceProvider.getIfAvailable();
         this.nodeSidecarPluginRuntimeProvider = nodeSidecarPluginRuntimeProvider;
         this.modelCallRetry = modelCallRetry;
+        this.promptInjectionGuard = promptInjectionGuard;
         List<ToolCallback> callbacks = new ArrayList<>(List.of(ToolCallbacks.from(tools.toArray())));
         McpToolRegistry mcpRegistry = mcpToolRegistry.getIfAvailable();
         if (mcpRegistry != null) {
@@ -121,6 +137,14 @@ public class OllamaAiAdapter implements AiProviderPort {
 
     @Override
     public AgentResponse execute(AgentCommand command, String systemPrompt, int maxIterations) {
+        if (promptInjectionGuard != null) {
+            PromptInjectionGuard.CheckResult promptCheck =
+                    promptInjectionGuard.check("prompt", command.prompt());
+            if (promptCheck.blocked()) {
+                return new AgentResponse(promptInjectionGuard.blockMessage(promptCheck), Instant.now(), List.of(), 0,
+                        null, TokenUsage.NONE);
+            }
+        }
         boolean hasContext = command.contextId() != null && !command.contextId().isBlank();
         int measuredPromptTokens = hasContext
                 ? measuredPromptSizes.getOrDefault(command.contextId(), 0)
@@ -133,7 +157,9 @@ public class OllamaAiAdapter implements AiProviderPort {
                 "provider", "ollama"));
 
         List<Message> messages = new ArrayList<>();
-        messages.add(new SystemMessage(systemPrompt));
+        String effectiveSystemPrompt = promptInjectionGuard == null
+                ? systemPrompt : promptInjectionGuard.augmentSystemPrompt(systemPrompt);
+        messages.add(new SystemMessage(effectiveSystemPrompt));
         if (hasContext) {
             List<Message> history = chatMemory.get(command.contextId());
             // Compaction: Ältere Nachrichten durch Zusammenfassung ersetzen
@@ -242,6 +268,21 @@ public class OllamaAiAdapter implements AiProviderPort {
 
             recordToolInvocations(toolCalls, resultsById, toolInvocations);
 
+            // Prompt-Injection-Schutz: Tool-Ergebnisse pruefen, bevor sie zurueck ans Modell gehen.
+            if (promptInjectionGuard != null) {
+                List<String> toolNames = toolCalls.stream().map(AssistantMessage.ToolCall::name).toList();
+                List<String> toolResults = toolCalls.stream().map(tc -> resolveResult(tc, resultsById)).toList();
+                PromptInjectionGuard.CheckResult toolCheck =
+                        promptInjectionGuard.checkToolResults(toolNames, toolResults);
+                if (toolCheck.blocked()) {
+                    log.warn("Prompt-Injection-Schutz blockiert naechste Iteration nach Tool-Ergebnis.");
+                    logUsage(usage, iterations + 1);
+                    return new AgentResponse(promptInjectionGuard.blockMessage(toolCheck), Instant.now(),
+                            toolInvocations, iterations + 1, null, usage);
+                }
+                nextInstructions = wrapToolResults(nextInstructions, toolCalls, promptInjectionGuard);
+            }
+
             // after_tool_call Hooks
             if (hookCallback != null) {
                 for (AssistantMessage.ToolCall toolCall : toolCalls) {
@@ -333,6 +374,32 @@ public class OllamaAiAdapter implements AiProviderPort {
         instructions.add(assistantMessage);
         instructions.add(ToolResponseMessage.builder().responses(responses).build());
         return List.copyOf(instructions);
+    }
+
+    /** Markiert Tool-Ergebnisse als untrusted Datenbloecke, bevor sie zurueck ans Modell gehen. */
+    private static List<Message> wrapToolResults(List<Message> history, List<AssistantMessage.ToolCall> toolCalls,
+                                                 PromptInjectionGuard guard) {
+        if (!guard.isEnabled()) {
+            return history;
+        }
+        Map<String, String> sourceById = new LinkedHashMap<>();
+        for (AssistantMessage.ToolCall toolCall : toolCalls) {
+            sourceById.put(toolCall.id(), "tool:" + toolCall.name());
+        }
+        List<Message> wrapped = new ArrayList<>(history.size());
+        for (Message message : history) {
+            if (message instanceof ToolResponseMessage toolResponseMessage) {
+                List<ToolResponseMessage.ToolResponse> responses = toolResponseMessage.getResponses().stream()
+                        .map(response -> new ToolResponseMessage.ToolResponse(response.id(), response.name(),
+                                guard.wrapUntrusted(sourceById.getOrDefault(response.id(), "tool"),
+                                        response.responseData())))
+                        .toList();
+                wrapped.add(ToolResponseMessage.builder().responses(responses).build());
+            } else {
+                wrapped.add(message);
+            }
+        }
+        return wrapped;
     }
 
     private static void collectToolResults(List<Message> history, Map<String, String> target) {
