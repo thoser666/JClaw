@@ -2,6 +2,7 @@ package biz.brumm.domain.service;
 
 import biz.brumm.domain.model.AgentCommand;
 import biz.brumm.domain.model.BackgroundTask;
+import biz.brumm.domain.model.CallerContext;
 import biz.brumm.domain.model.BackgroundTaskStatus;
 import biz.brumm.domain.port.in.ExecuteTaskUseCase;
 import biz.brumm.domain.port.out.BackgroundTaskStore;
@@ -41,8 +42,9 @@ public class BackgroundTaskService {
     public BackgroundTask start(String sessionId, String prompt) {
         requireNonBlank(sessionId, "Session-ID darf nicht leer sein.");
         requireNonBlank(prompt, "Prompt darf nicht leer sein.");
+        CallerContext caller = CallerContextHolder.currentOrDefault();
         BackgroundTask task = new BackgroundTask(UUID.randomUUID().toString(), sessionId, prompt,
-                BackgroundTaskStatus.PENDING, null, null, Instant.now(), null, null);
+                BackgroundTaskStatus.PENDING, null, null, Instant.now(), null, null, caller);
         store.save(task);
         executor.execute(() -> run(task.id()));
         return task;
@@ -63,8 +65,10 @@ public class BackgroundTaskService {
         }
         Instant startedAt = Instant.now();
         store.save(task.withStarted(startedAt));
-        try {
-            String result = executeTaskUseCase.handle(new AgentCommand(task.prompt(), task.sessionId())).content();
+        CallerContext caller = task.caller() == null ? CallerContext.system() : task.caller();
+        try (var _ = CallerContextHolder.activate(caller)) {
+            String result = executeTaskUseCase.handle(
+                    new AgentCommand(task.prompt(), task.sessionId(), null, caller)).content();
             return store.save(task.withCompleted(result, Instant.now(), startedAt));
         } catch (RuntimeException ex) {
             log.warn("Background-Task '{}' fehlgeschlagen.", id, ex);

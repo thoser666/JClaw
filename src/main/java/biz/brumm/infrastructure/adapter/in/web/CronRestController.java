@@ -83,7 +83,7 @@ public class CronRestController {
         }
 
         CronJob updated = new CronJob(old.id(), name, cronExpr, prompt, contextId,
-                old.enabled(), old.lastRunAt(), old.nextRunAt(), old.createdAt());
+                old.enabled(), old.lastRunAt(), old.nextRunAt(), old.createdAt(), old.caller());
         updated = cronSchedulerService.recalculateNextRun(updated);
         cronJobStore.save(updated);
         return ResponseEntity.ok(toMap(updated));

@@ -18,9 +18,16 @@ import java.time.Instant;
  * @param createdAt   Erstellungszeitpunkt
  * @param startedAt   Zeitpunkt der Ausführungs-Übernahme (RUNNING)
  * @param completedAt Zeitpunkt des Abschlusses (terminal)
+ * @param caller      Aufrufer-Kontext beim Start (P4-31); wird bei der Ausfuehrung geerbt
  */
 public record BackgroundTask(String id, String sessionId, String prompt, BackgroundTaskStatus status,
-                             String result, String error, Instant createdAt, Instant startedAt, Instant completedAt) {
+                             String result, String error, Instant createdAt, Instant startedAt, Instant completedAt,
+                             CallerContext caller) {
+
+    public BackgroundTask(String id, String sessionId, String prompt, BackgroundTaskStatus status,
+                          String result, String error, Instant createdAt, Instant startedAt, Instant completedAt) {
+        this(id, sessionId, prompt, status, result, error, createdAt, startedAt, completedAt, null);
+    }
 
     public BackgroundTask {
         if (id == null || id.isBlank()) {
@@ -38,16 +45,17 @@ public record BackgroundTask(String id, String sessionId, String prompt, Backgro
     }
 
     public BackgroundTask withStarted(Instant started) {
-        return new BackgroundTask(id, sessionId, prompt, BackgroundTaskStatus.RUNNING, null, null, createdAt, started, null);
+        return new BackgroundTask(id, sessionId, prompt, BackgroundTaskStatus.RUNNING, null, null, createdAt, started,
+                null, caller);
     }
 
     public BackgroundTask withCompleted(String completionResult, Instant completed, Instant started) {
         return new BackgroundTask(id, sessionId, prompt, BackgroundTaskStatus.COMPLETED,
-                completionResult, null, createdAt, started, completed);
+                completionResult, null, createdAt, started, completed, caller);
     }
 
     public BackgroundTask withFailed(String errorMessage, Instant completed, Instant started) {
         return new BackgroundTask(id, sessionId, prompt, BackgroundTaskStatus.FAILED,
-                null, errorMessage, createdAt, started, completed);
+                null, errorMessage, createdAt, started, completed, caller);
     }
 }

@@ -1,7 +1,9 @@
 package biz.brumm.infrastructure.adapter.out.ai;
 
+import biz.brumm.domain.model.CallerContext;
 import biz.brumm.domain.model.RunBudget;
 import biz.brumm.domain.port.out.TelemetryPort;
+import biz.brumm.domain.service.CallerContextHolder;
 import biz.brumm.domain.service.RunBudgetContext;
 import biz.brumm.domain.service.RunBudgetExceededException;
 import org.springframework.ai.chat.model.ToolContext;
@@ -36,6 +38,7 @@ final class BudgetedToolCallback implements ToolCallback {
     private static final String SUCCESS = "success";
     private static final String ERROR = "error";
     private static final String BUDGET = "budget";
+    private static final String BLOCKED = "blocked";
 
     private static final ScheduledExecutorService WATCHDOG = Executors.newSingleThreadScheduledExecutor(runnable -> {
         Thread thread = new Thread(runnable, "run-budget-watchdog");
@@ -84,6 +87,12 @@ final class BudgetedToolCallback implements ToolCallback {
         RunBudget budget = RunBudgetContext.current();
         Watchdog watchdog = null;
         try {
+            CallerContext caller = CallerContextHolder.current();
+            if (caller != null && !caller.allowsTool(toolName)) {
+                outcome = BLOCKED;
+                return "Werkzeug '" + toolName + "' ist fuer den Aufrufer nicht freigegeben "
+                        + "(Rechte des urspruenglichen Aufrufers). Der Aufruf wurde nicht ausgefuehrt.";
+            }
             if (budget != null) {
                 budget.beforeToolCall();
                 watchdog = Watchdog.start(budget, Thread.currentThread());

@@ -2,10 +2,12 @@ package biz.brumm.infrastructure.adapter.out.ai.tool;
 
 import biz.brumm.domain.model.AgentCommand;
 import biz.brumm.domain.model.AgentResponse;
+import biz.brumm.domain.model.CallerContext;
 import biz.brumm.domain.model.RunBudget;
 import biz.brumm.domain.model.RunBudgetKind;
 import biz.brumm.domain.model.ToolInvocation;
 import biz.brumm.domain.port.out.AiProviderPort;
+import biz.brumm.domain.service.CallerContextHolder;
 import biz.brumm.domain.service.RunBudgetContext;
 import biz.brumm.domain.service.RunBudgetExceededException;
 import org.junit.jupiter.api.Test;
@@ -17,6 +19,8 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -152,6 +156,27 @@ class SpawnAgentToolTest {
                     .isInstanceOfSatisfying(RunBudgetExceededException.class,
                             ex -> assertThat(ex.kind()).isEqualTo(RunBudgetKind.TOKENS));
         }
+    }
+
+    @Test
+    void spawnAgentInheritsCallerContextInChildCommandAndDuringExecution() {
+        CallerContext restricted = new CallerContext("token:k1", Set.of("readFile"), false, false, Set.of("ch-1"));
+        AtomicReference<CallerContext> activeDuringCall = new AtomicReference<>();
+        when(aiProviderPort.execute(any(), any(String.class), eq(3))).thenAnswer(invocation -> {
+            activeDuringCall.set(CallerContextHolder.current());
+            return new AgentResponse("ok", Instant.now(), List.of(), 1, null);
+        });
+        SpawnAgentTool tool = new SpawnAgentTool(aiProviderPort, 3);
+
+        try (var _ = CallerContextHolder.activate(restricted)) {
+            tool.spawnAgent("Aufgabe", null);
+        }
+
+        ArgumentCaptor<AgentCommand> captor = ArgumentCaptor.forClass(AgentCommand.class);
+        verify(aiProviderPort).execute(captor.capture(), any(String.class), eq(3));
+        assertThat(captor.getValue().caller()).isEqualTo(restricted);
+        assertThat(activeDuringCall.get()).isEqualTo(restricted);
+        assertThat(CallerContextHolder.current()).isNull();
     }
 
     @Test

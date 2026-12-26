@@ -25,15 +25,21 @@ public class AuthService {
 
     private final ApiKeyStore apiKeyStore;
     private final AuditService auditService;
+    private final CallerContextService callerContextService;
 
     public AuthService(ApiKeyStore apiKeyStore) {
-        this(apiKeyStore, null);
+        this(apiKeyStore, null, null);
+    }
+
+    public AuthService(ApiKeyStore apiKeyStore, AuditService auditService) {
+        this(apiKeyStore, auditService, null);
     }
 
     @Autowired
-    public AuthService(ApiKeyStore apiKeyStore, AuditService auditService) {
+    public AuthService(ApiKeyStore apiKeyStore, AuditService auditService, CallerContextService callerContextService) {
         this.apiKeyStore = apiKeyStore;
         this.auditService = auditService;
+        this.callerContextService = callerContextService;
     }
 
     public boolean isValidToken(String token) {
@@ -64,9 +70,20 @@ public class AuthService {
      * @return Das rohe Token (Base64URL)
      */
     public String createApiKey(String name) {
+        return createApiKey(name, null);
+    }
+
+    /** Erstellt einen API-Key mit einer Aufrufer-Rolle (P4-31); unbekannte Rollen werden abgelehnt. */
+    public String createApiKey(String name, String role) {
+        String effectiveRole = role == null || role.isBlank()
+                ? (callerContextService == null ? ApiKey.SYSTEM_ROLE : callerContextService.defaultRole())
+                : role.trim();
+        if (callerContextService != null && !callerContextService.isKnownRole(effectiveRole)) {
+            throw new IllegalArgumentException("Unbekannte Aufrufer-Rolle: " + effectiveRole);
+        }
         String rawToken = generateToken();
         String hash = hashToken(rawToken);
-        ApiKey apiKey = new ApiKey(UUID.randomUUID().toString(), name, hash, Instant.now());
+        ApiKey apiKey = new ApiKey(UUID.randomUUID().toString(), name, hash, Instant.now(), effectiveRole);
         apiKeyStore.save(apiKey);
         log.info("API-Key '{}' erstellt.", name);
         if (auditService != null) {

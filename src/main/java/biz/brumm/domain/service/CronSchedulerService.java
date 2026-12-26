@@ -1,6 +1,7 @@
 package biz.brumm.domain.service;
 
 import biz.brumm.config.CronProperties;
+import biz.brumm.domain.model.CallerContext;
 import biz.brumm.domain.model.CronJob;
 import biz.brumm.domain.port.out.CronJobStore;
 import biz.brumm.domain.port.out.PluginHookDispatcher;
@@ -32,6 +33,11 @@ public class CronSchedulerService {
     @FunctionalInterface
     public interface CronJobListener {
         void onExecute(String prompt, String contextId);
+
+        /** Variante mit dem geerbten Aufrufer-Kontext des Jobs (P4-31). */
+        default void onExecute(String prompt, String contextId, CallerContext caller) {
+            onExecute(prompt, contextId);
+        }
     }
 
     public CronSchedulerService(CronJobStore cronJobStore, CronProperties cronProperties,
@@ -73,15 +79,16 @@ public class CronSchedulerService {
         log.info("CronJob '{}' wird ausgeführt.", job.name());
 
         Instant now = Instant.now();
-        try {
+        CallerContext caller = job.caller() == null ? CallerContext.system() : job.caller();
+        try (var _ = CallerContextHolder.activate(caller)) {
             // Nächsten Lauf berechnen
             CronExpression expr = CronExpression.parse(job.cronExpression());
             Instant nextRun = expr.nextExecutionAfter(now);
 
-            // Listeners benachrichtigen
+            // Listeners benachrichtigen (mit dem geerbten Aufrufer-Kontext des Jobs)
             for (CronJobListener listener : listeners) {
                 try {
-                    listener.onExecute(job.prompt(), job.contextId());
+                    listener.onExecute(job.prompt(), job.contextId(), caller);
                 } catch (Exception e) {
                     log.error("Fehler beim Ausführen von CronJob '{}' (Listener): {}", job.name(), e.getMessage());
                 }
@@ -121,7 +128,8 @@ public class CronSchedulerService {
                 true,
                 null,
                 nextRun,
-                now);
+                now,
+                CallerContextHolder.currentOrDefault());
 
         CronJob saved = cronJobStore.save(job);
         // cron_changed (OpenClaw): beobachtet — neuer Job angelegt.

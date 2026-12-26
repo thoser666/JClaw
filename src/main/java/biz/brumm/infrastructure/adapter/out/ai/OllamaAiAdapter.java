@@ -4,6 +4,7 @@ import biz.brumm.domain.model.AgentCommand;
 import biz.brumm.domain.model.AgentResponse;
 import biz.brumm.domain.model.AuditEventTypes;
 import biz.brumm.domain.model.AuditOutcome;
+import biz.brumm.domain.model.CallerContext;
 import biz.brumm.domain.model.CompactionResult;
 import biz.brumm.domain.model.RunBudget;
 import biz.brumm.domain.model.HookResult;
@@ -16,6 +17,7 @@ import biz.brumm.domain.port.out.TelemetryPort;
 import biz.brumm.domain.port.out.ToolPolicy;
 import biz.brumm.domain.service.AgentLoopLimitExceededException;
 import biz.brumm.domain.service.AuditService;
+import biz.brumm.domain.service.CallerContextHolder;
 import biz.brumm.domain.service.CompactionService;
 import biz.brumm.domain.service.MemoryVaultService;
 import biz.brumm.domain.service.PromptInjectionGuard;
@@ -84,8 +86,6 @@ public class OllamaAiAdapter implements AiProviderPort {
     private final TelemetryPort telemetry;
     /** Letzte gemessene Prompt-Größe je Konversation: die echte Token-Last für die Compaction. */
     private final Map<String, Integer> measuredPromptSizes = new ConcurrentHashMap<>();
-    /** Namen der Werkzeuge, die dem Modell angeboten werden (nach Tool-Policy). */
-    private final Set<String> availableToolNames;
 
     public OllamaAiAdapter(ChatModel chatModel, ToolCallingManager toolCallingManager, List<AgentTool> tools,
                            ObjectProvider<McpToolRegistry> mcpToolRegistry, ChatMemory chatMemory,
@@ -177,9 +177,6 @@ public class OllamaAiAdapter implements AiProviderPort {
         this.toolCallbacks = filterByPolicy(callbacks, toolPolicy).stream()
                 .map(callback -> (ToolCallback) new BudgetedToolCallback(callback, this.telemetry))
                 .toList();
-        this.availableToolNames = this.toolCallbacks.stream()
-                .map(callback -> callback.getToolDefinition().name())
-                .collect(Collectors.toUnmodifiableSet());
     }
 
     private List<ToolCallback> filterByPolicy(List<ToolCallback> callbacks, ToolPolicy toolPolicy) {
@@ -200,6 +197,9 @@ public class OllamaAiAdapter implements AiProviderPort {
     public AgentResponse execute(AgentCommand command, String systemPrompt, int maxIterations) {
         RunBudget budget = command.budget() == null ? runBudgetProperties.newBudget() : command.budget();
         RunBudgetContext.Scope scope = RunBudgetContext.activate(budget);
+        CallerContext caller = command.caller() != null
+                ? command.caller() : CallerContextHolder.currentOrDefault();
+        CallerContextHolder.Scope callerScope = CallerContextHolder.activate(caller);
         try {
         if (promptInjectionGuard != null) {
             PromptInjectionGuard.CheckResult promptCheck =
@@ -257,11 +257,19 @@ public class OllamaAiAdapter implements AiProviderPort {
                 "sessionId", command.contextId() == null ? "" : command.contextId(),
                 "messages", messages.size()));
 
+        // Rechte des Aufrufers (P4-31): nur freigegebene Werkzeuge werden dem Modell angeboten.
+        List<ToolCallback> runToolCallbacks = toolCallbacks.stream()
+                .filter(callback -> caller.allowsTool(callback.getToolDefinition().name()))
+                .toList();
+        Set<String> runToolNames = runToolCallbacks.stream()
+                .map(callback -> callback.getToolDefinition().name())
+                .collect(Collectors.toUnmodifiableSet());
+
         ChatOptions defaultOptions = chatModel.getOptions();
         ToolCallingChatOptions.Builder<?> builder = defaultOptions instanceof ToolCallingChatOptions toolCallingOptions
                 ? toolCallingOptions.mutate()
                 : ToolCallingChatOptions.builder().model(defaultOptions.getModel());
-        ChatOptions options = builder.toolCallbacks(toolCallbacks).build();
+        ChatOptions options = builder.toolCallbacks(runToolCallbacks).build();
 
         List<ToolInvocation> toolInvocations = new ArrayList<>();
         Prompt prompt = new Prompt(messages, options);
@@ -322,7 +330,7 @@ public class OllamaAiAdapter implements AiProviderPort {
             List<AssistantMessage.ToolCall> toolCalls = assistantMessage.getToolCalls();
             List<String> unavailableTools = toolCalls.stream()
                     .map(AssistantMessage.ToolCall::name)
-                    .filter(name -> availableToolNames.stream().noneMatch(toolName -> toolName.equals(name)))
+                    .filter(name -> runToolNames.stream().noneMatch(toolName -> toolName.equals(name)))
                     .distinct()
                     .toList();
 
@@ -337,16 +345,16 @@ public class OllamaAiAdapter implements AiProviderPort {
                 // bekommt eine Fehlermeldung als Tool-Ergebnis und kann weiterarbeiten.
                 log.warn("Modell rief nicht verfügbare Werkzeuge auf: {}. Aufrufe werden abgewiesen.",
                         String.join(", ", unavailableTools));
-                nextInstructions = executeAvailableToolCalls(prompt, response, assistantMessage, resultsById);
+                nextInstructions = executeAvailableToolCalls(prompt, response, assistantMessage, resultsById, runToolNames);
             }
 
             budget.afterToolCall();
-            recordToolInvocations(toolCalls, resultsById, toolInvocations, command.contextId());
+            recordToolInvocations(toolCalls, resultsById, toolInvocations, command.contextId(), runToolNames);
 
             // Prompt-Injection-Schutz: Tool-Ergebnisse pruefen, bevor sie zurueck ans Modell gehen.
             if (promptInjectionGuard != null) {
                 List<String> toolNames = toolCalls.stream().map(AssistantMessage.ToolCall::name).toList();
-                List<String> toolResults = toolCalls.stream().map(tc -> resolveResult(tc, resultsById)).toList();
+                List<String> toolResults = toolCalls.stream().map(tc -> resolveResult(tc, resultsById, runToolNames)).toList();
                 PromptInjectionGuard.CheckResult toolCheck =
                         promptInjectionGuard.checkToolResults(toolNames, toolResults);
                 if (toolCheck.blocked()) {
@@ -361,7 +369,7 @@ public class OllamaAiAdapter implements AiProviderPort {
             // after_tool_call Hooks
             if (hookCallback != null) {
                 for (AssistantMessage.ToolCall toolCall : toolCalls) {
-                    hookCallback.afterToolCall(toolCall.name(), resolveResult(toolCall, resultsById));
+                    hookCallback.afterToolCall(toolCall.name(), resolveResult(toolCall, resultsById, runToolNames));
                 }
             }
 
@@ -371,6 +379,7 @@ public class OllamaAiAdapter implements AiProviderPort {
         log.warn("Agent hat nach {} Iteration(en) keine finale Antwort geliefert.", maxIterations);
         throw new AgentLoopLimitExceededException(maxIterations);
         } finally {
+            callerScope.close();
             scope.close();
         }
     }
@@ -412,9 +421,9 @@ public class OllamaAiAdapter implements AiProviderPort {
     }
 
     private void recordToolInvocations(List<AssistantMessage.ToolCall> toolCalls, Map<String, String> resultsById,
-                                       List<ToolInvocation> target, String sessionId) {
+                                       List<ToolInvocation> target, String sessionId, Set<String> availableToolNames) {
         for (AssistantMessage.ToolCall toolCall : toolCalls) {
-            String result = resolveResult(toolCall, resultsById);
+            String result = resolveResult(toolCall, resultsById, availableToolNames);
             target.add(new ToolInvocation(toolCall.name(), toolCall.arguments(), result));
             log.info("Tool-Aufruf abgeschlossen: {}", toolCall.name());
             boolean available = availableToolNames.contains(toolCall.name());
@@ -440,7 +449,7 @@ public class OllamaAiAdapter implements AiProviderPort {
      */
     private List<Message> executeAvailableToolCalls(Prompt prompt, ChatResponse response,
                                                     AssistantMessage assistantMessage,
-                                                    Map<String, String> resultsById) {
+                                                    Map<String, String> resultsById, Set<String> availableToolNames) {
         List<AssistantMessage.ToolCall> availableCalls = assistantMessage.getToolCalls().stream()
                 .filter(toolCall -> availableToolNames.contains(toolCall.name()))
                 .toList();
@@ -457,7 +466,7 @@ public class OllamaAiAdapter implements AiProviderPort {
 
         List<ToolResponseMessage.ToolResponse> responses = assistantMessage.getToolCalls().stream()
                 .map(toolCall -> new ToolResponseMessage.ToolResponse(toolCall.id(), toolCall.name(),
-                        resolveResult(toolCall, resultsById)))
+                        resolveResult(toolCall, resultsById, availableToolNames)))
                 .toList();
         List<Message> instructions = new ArrayList<>(prompt.getInstructions());
         instructions.add(assistantMessage);
@@ -505,7 +514,8 @@ public class OllamaAiAdapter implements AiProviderPort {
      * Ergebnis eines Aufrufs: der echte Tool-Text, "kein Ergebnis" für ein angebotenes Werkzeug
      * ohne Ergebnis und die Fehlermeldung für gesperrte oder unbekannte Werkzeuge.
      */
-    private String resolveResult(AssistantMessage.ToolCall toolCall, Map<String, String> resultsById) {
+    private String resolveResult(AssistantMessage.ToolCall toolCall, Map<String, String> resultsById,
+                                 Set<String> availableToolNames) {
         String result = resultsById.get(toolCall.id());
         if (result != null) {
             return result;

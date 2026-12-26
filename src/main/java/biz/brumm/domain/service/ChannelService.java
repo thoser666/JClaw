@@ -85,8 +85,22 @@ public class ChannelService {
 
     // --- Nachrichten senden ---
 
+    /**
+     * Kommunikationsgrenze des Aufrufers (P4-31): ein geerbter Kontext darf nur an erlaubte
+     * Channels senden. Ohne gebundenen Kontext bleibt das Verhalten unveraendert.
+     */
+    private static void requireChannelAllowed(Channel channel) throws ChannelAdapter.ChannelException {
+        CallerContext caller = CallerContextHolder.current();
+        if (caller != null && !caller.allowsChannel(channel.id())) {
+            throw new ChannelAdapter.ChannelException(
+                    "Versand blockiert: Channel '" + channel.name()
+                            + "' liegt ausserhalb der Kommunikationsgrenzen des Aufrufers.");
+        }
+    }
+
     public ChannelMessage send(Channel channel, String content, String threadId, String sessionId)
             throws ChannelAdapter.ChannelException {
+        requireChannelAllowed(channel);
         ChannelAdapter adapter = adapters.get(channel.type());
         if (adapter == null) {
             throw new ChannelAdapter.ChannelException(
@@ -133,6 +147,7 @@ public class ChannelService {
     public ChannelMessage sendMedia(Channel channel, String caption, String threadId, String sessionId,
                                     MediaAttachment attachment)
             throws ChannelAdapter.ChannelException {
+        requireChannelAllowed(channel);
         if (attachment == null || attachment.isEmpty()) {
             throw new ChannelAdapter.ChannelException("Medien-Anhang fehlt oder ist leer.");
         }

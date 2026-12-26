@@ -7,6 +7,7 @@ import biz.brumm.domain.model.AgentCommand;
 import biz.brumm.domain.model.AgentResponse;
 import biz.brumm.domain.model.AuditEventTypes;
 import biz.brumm.domain.model.AuditOutcome;
+import biz.brumm.domain.model.CallerContext;
 import biz.brumm.domain.model.RunBudget;
 import biz.brumm.domain.model.Session;
 import biz.brumm.domain.model.SessionGoal;
@@ -111,12 +112,20 @@ public class ClawAgentService implements ExecuteTaskUseCase {
 
     @Override
     public AgentResponse handle(AgentCommand command) {
+        CallerContext caller = command.caller() != null
+                ? command.caller() : CallerContextHolder.currentOrDefault();
+        try (var _ = CallerContextHolder.activate(caller)) {
+            return handleWithCaller(command, caller);
+        }
+    }
+
+    private AgentResponse handleWithCaller(AgentCommand command, CallerContext caller) {
         long start = System.nanoTime();
         TelemetryPort.SpanHandle span = telemetry.startAgentRun();
         String outcome = SUCCESS;
         AgentResponse response = null;
         try {
-            response = handleRun(command);
+            response = handleRun(command, caller);
             if (response.iterations() == 0) {
                 outcome = "blocked";
             }
@@ -134,7 +143,7 @@ public class ClawAgentService implements ExecuteTaskUseCase {
         }
     }
 
-    private AgentResponse handleRun(AgentCommand command) {
+    private AgentResponse handleRun(AgentCommand command, CallerContext caller) {
         RunBudget runBudget = runBudgetProperties.newBudget();
         String effectiveContextId = command.contextId();
         String sessionId = null;
@@ -172,7 +181,7 @@ public class ClawAgentService implements ExecuteTaskUseCase {
                 return AgentResponse.blocked("Agent-Ausführung blockiert durch Plugin-Hook: " + runDecision.message());
             }
 
-            AgentCommand resolvedCommand = new AgentCommand(command.prompt(), resolvedContextId, runBudget);
+            AgentCommand resolvedCommand = new AgentCommand(command.prompt(), resolvedContextId, runBudget, caller);
             AgentResponse rawResponse = aiProviderPort.execute(resolvedCommand, buildSystemPrompt(),
                     properties.maxIterations());
 

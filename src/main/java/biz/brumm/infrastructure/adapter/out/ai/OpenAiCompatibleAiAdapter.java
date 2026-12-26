@@ -6,6 +6,7 @@ import biz.brumm.domain.model.AgentCommand;
 import biz.brumm.domain.model.AgentResponse;
 import biz.brumm.domain.model.AuditEventTypes;
 import biz.brumm.domain.model.AuditOutcome;
+import biz.brumm.domain.model.CallerContext;
 import biz.brumm.domain.model.CompactionResult;
 import biz.brumm.domain.model.HookResult;
 import biz.brumm.domain.model.RunBudget;
@@ -17,6 +18,7 @@ import biz.brumm.domain.port.out.HookCallback;
 import biz.brumm.domain.port.out.TelemetryPort;
 import biz.brumm.domain.port.out.ToolPolicy;
 import biz.brumm.domain.service.AuditService;
+import biz.brumm.domain.service.CallerContextHolder;
 import biz.brumm.domain.service.CompactionService;
 import biz.brumm.domain.service.MemoryVaultService;
 import biz.brumm.domain.service.PromptInjectionGuard;
@@ -185,6 +187,9 @@ public class OpenAiCompatibleAiAdapter implements AiProviderPort {
     public AgentResponse execute(AgentCommand command, String systemPrompt, int maxIterations) {
         RunBudget budget = command.budget() == null ? runBudgetProperties.newBudget() : command.budget();
         RunBudgetContext.Scope scope = RunBudgetContext.activate(budget);
+        CallerContext caller = command.caller() != null
+                ? command.caller() : CallerContextHolder.currentOrDefault();
+        CallerContextHolder.Scope callerScope = CallerContextHolder.activate(caller);
         try {
         if (promptInjectionGuard != null) {
             PromptInjectionGuard.CheckResult promptCheck =
@@ -223,6 +228,11 @@ public class OpenAiCompatibleAiAdapter implements AiProviderPort {
         }
         messages.add(Map.of("role", "user", "content", command.prompt()));
 
+        // Rechte des Aufrufers (P4-31): nur freigegebene Werkzeuge werden dem Modell angeboten.
+        List<ToolCallback> runToolCallbacks = toolCallbacks.stream()
+                .filter(callback -> caller.allowsTool(callback.getToolDefinition().name()))
+                .toList();
+
         List<ToolInvocation> invocations = new ArrayList<>();
         int iterations = 0;
         TokenUsage usage = TokenUsage.NONE;
@@ -244,9 +254,9 @@ public class OpenAiCompatibleAiAdapter implements AiProviderPort {
                     if (m.containsKey("tool_calls")) mn.set("tool_calls", mapper.valueToTree(m.get("tool_calls")));
                     if (m.containsKey("tool_call_id")) mn.put("tool_call_id", (String) m.get("tool_call_id"));
                 }
-                if (!toolCallbacks.isEmpty()) {
+                if (!runToolCallbacks.isEmpty()) {
                     ArrayNode tools = req.putArray("tools");
-                    for (ToolCallback cb : toolCallbacks) {
+                    for (ToolCallback cb : runToolCallbacks) {
                         ToolDefinition td = cb.getToolDefinition();
                         ObjectNode t = tools.addObject();
                         t.put("type", "function");
@@ -309,9 +319,9 @@ public class OpenAiCompatibleAiAdapter implements AiProviderPort {
                         String tname = toolNames.get(j);
                         String targs = toolArgs.get(j);
                         String tid = toolIds.get(j);
-                        String result = executeTool(tname, targs);
+                        String result = executeTool(tname, targs, runToolCallbacks);
                         invocations.add(new ToolInvocation(tname, targs, result));
-                        boolean available = isAvailableTool(tname);
+                        boolean available = isAvailableTool(tname, runToolCallbacks);
                         if (auditService != null) {
                             auditService.recordBestEffort(AuditEventTypes.TOOL_CALL,
                                     available ? AuditOutcome.ALLOWED : AuditOutcome.BLOCKED,
@@ -372,6 +382,7 @@ public class OpenAiCompatibleAiAdapter implements AiProviderPort {
         return new AgentResponse(finalContent, java.time.Instant.now(), invocations, iterations, command.contextId(),
                 usage);
         } finally {
+            callerScope.close();
             scope.close();
         }
     }
@@ -407,8 +418,8 @@ public class OpenAiCompatibleAiAdapter implements AiProviderPort {
         return false;
     }
 
-    private boolean isAvailableTool(String name) {
-        for (ToolCallback cb : toolCallbacks) {
+    private boolean isAvailableTool(String name, List<ToolCallback> availableCallbacks) {
+        for (ToolCallback cb : availableCallbacks) {
             if (cb.getToolDefinition().name().equals(name)) {
                 return true;
             }
@@ -455,8 +466,8 @@ public class OpenAiCompatibleAiAdapter implements AiProviderPort {
         }
     }
 
-    private String executeTool(String name, String args) {
-        for (ToolCallback cb : toolCallbacks) {
+    private String executeTool(String name, String args, List<ToolCallback> availableCallbacks) {
+        for (ToolCallback cb : availableCallbacks) {
             if (cb.getToolDefinition().name().equals(name)) {
                 try {
                     return cb.call(args);

@@ -14,10 +14,18 @@ import java.time.Instant;
  * @param lastRunAt      Zeitpunkt der letzten Ausführung
  * @param nextRunAt      Zeitpunkt der nächsten geplanten Ausführung
  * @param createdAt      Erstellungszeitpunkt
+ * @param caller         Aufrufer-Kontext beim Anlegen (P4-31); wird bei jedem Lauf geerbt
  */
 public record CronJob(String id, String name, String cronExpression, String prompt,
                        String contextId, boolean enabled,
-                       Instant lastRunAt, Instant nextRunAt, Instant createdAt) {
+                       Instant lastRunAt, Instant nextRunAt, Instant createdAt,
+                       CallerContext caller) {
+
+    public CronJob(String id, String name, String cronExpression, String prompt,
+                   String contextId, boolean enabled,
+                   Instant lastRunAt, Instant nextRunAt, Instant createdAt) {
+        this(id, name, cronExpression, prompt, contextId, enabled, lastRunAt, nextRunAt, createdAt, null);
+    }
 
     public CronJob {
         if (id == null || id.isBlank()) {
@@ -36,16 +44,16 @@ public record CronJob(String id, String name, String cronExpression, String prom
 
     public CronJob withNextRun(Instant nextRun) {
         return new CronJob(id, name, cronExpression, prompt, contextId, enabled,
-                lastRunAt, nextRun, createdAt);
+                lastRunAt, nextRun, createdAt, caller);
     }
 
     public CronJob withLastRun(Instant lastRun, Instant nextRun) {
         return new CronJob(id, name, cronExpression, prompt, contextId, enabled,
-                lastRun, nextRun, createdAt);
+                lastRun, nextRun, createdAt, caller);
     }
 
     public CronJob withEnabled(boolean enabled) {
         return new CronJob(id, name, cronExpression, prompt, contextId, enabled,
-                lastRunAt, nextRunAt, createdAt);
+                lastRunAt, nextRunAt, createdAt, caller);
     }
 }

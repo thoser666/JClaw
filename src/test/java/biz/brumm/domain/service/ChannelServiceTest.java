@@ -16,6 +16,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -121,6 +122,36 @@ class ChannelServiceTest {
         assertThatThrownBy(() -> channelService.send(slackChannel, "Hello", null, "sess-1"))
                 .isInstanceOf(ChannelAdapter.ChannelException.class)
                 .hasMessageContaining("Kein Adapter");
+    }
+
+    @Test
+    void sendIsBlockedOutsideCallerCommunicationBoundary() throws ChannelAdapter.ChannelException {
+        CallerContext restricted = new CallerContext("token:k1", null, true, true, Set.of("ch-other"));
+
+        try (var _ = CallerContextHolder.activate(restricted)) {
+            assertThatThrownBy(() -> channelService.send(telegramChannel, "Hello", null, "sess-1"))
+                    .isInstanceOf(ChannelAdapter.ChannelException.class)
+                    .hasMessageContaining("Kommunikationsgrenzen");
+        }
+
+        verify(telegramAdapter, never()).send(any(), any());
+    }
+
+    @Test
+    void sendIsAllowedInsideCallerCommunicationBoundary() throws ChannelAdapter.ChannelException {
+        CallerContext restricted = new CallerContext("token:k1", null, true, true, Set.of("ch-1"));
+        ChannelMessage sent = ChannelMessage.outbound("ch-1", "Hello", null, "sess-1");
+        when(telegramAdapter.isAvailable(telegramChannel)).thenReturn(true);
+        when(telegramAdapter.send(any(), any())).thenReturn(sent);
+        when(channelStore.saveMessage(any())).thenReturn(sent);
+
+        ChannelMessage result;
+        try (var _ = CallerContextHolder.activate(restricted)) {
+            result = channelService.send(telegramChannel, "Hello", null, "sess-1");
+        }
+
+        assertThat(result.content()).isEqualTo("Hello");
+        verify(telegramAdapter).send(eq(telegramChannel), any());
     }
 
     @Test
