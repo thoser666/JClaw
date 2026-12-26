@@ -31,6 +31,8 @@
              jackson 3.1.x <= 3.1.6 (DoS/ReDoS in core und databind). -->
         <netty.version>4.2.17.Final</netty.version>
         <jackson-bom.version>3.1.7</jackson-bom.version>
+        <!-- Dependabot: tomcat-embed-core 11.0.27 (CVE-2026-118028, RewriteValve-Regelfehler). -->
+        <tomcat.version>11.0.29</tomcat.version>
         <mockito.version>5.23.0</mockito.version>
         <jacoco.version>0.8.16</jacoco.version>
     </properties>
