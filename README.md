@@ -24,7 +24,7 @@ Aufgebaut ist die Anwendung strikt **hexagonal** (Ports and Adapters): Die Kern-
 | **Kanäle** | 13 Adapter: Telegram, Slack, Discord, WhatsApp, E-Mail, IRC, Mattermost, Google Chat, Feishu, Synology Chat, X, ClickClack, Buzz (Nostr) |
 | **Steuerung** | Control-UI ohne Build-Schritt, 125 REST-Endpoints, Browser-Relais, Computer Use, Talk |
 | **Sicherheit** | Deny-by-Default für alle mächtigen Features, API-Token-Auth, Start-Gate plus Audit-Log für Fernsteuerung |
-| **Qualität** | über 1200 Tests, Konformitätstest auf die API-Oberfläche, CI bei jedem Push und Pull Request |
+| **Qualität** | über 1570 Tests, Konformitätstest auf die API-Oberfläche, CI bei jedem Push und Pull Request |
 
 ## Schnellstart
 
