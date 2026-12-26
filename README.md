@@ -22,7 +22,7 @@ Aufgebaut ist die Anwendung strikt **hexagonal** (Ports and Adapters): Die Kern-
 | **Gedächtnis** | Sessions in H2, LLM-Kompression langer Kontexte, Open Memory Vault als Markdown |
 | **Erweiterbar** | Skills im AgentSkills-Format, Skill-Workshop, Plugins (OpenClaw, Claude, Codex, Cursor) |
 | **Kanäle** | 13 Adapter: Telegram, Slack, Discord, WhatsApp, E-Mail, IRC, Mattermost, Google Chat, Feishu, Synology Chat, X, ClickClack, Buzz (Nostr) |
-| **Steuerung** | Control-UI ohne Build-Schritt, 122 REST-Endpoints, Browser-Relais, Computer Use, Talk |
+| **Steuerung** | Control-UI ohne Build-Schritt, 125 REST-Endpoints, Browser-Relais, Computer Use, Talk |
 | **Sicherheit** | Deny-by-Default für alle mächtigen Features, API-Token-Auth, Start-Gate plus Audit-Log für Fernsteuerung |
 | **Qualität** | über 1200 Tests, Konformitätstest auf die API-Oberfläche, CI bei jedem Push und Pull Request |
 
@@ -217,6 +217,9 @@ Die JSON5-Datei wird beim Start automatisch geladen und überschreibt Werte aus 
 | `jclaw.observability.otel.service-name` | `jclaw` | Wert fuer das OTel-Ressourcen-Attribut `service.name` |
 | `jclaw.observability.content-capture.enabled` | `false` | Strikte Opt-in-Erfassung von Prompt-/Completion-Inhalten und Tool-Argumenten/-Ergebnissen; standardmaessig aus |
 | `jclaw.observability.redaction.patterns` | `-` (leer) | Zusaetzliche Regex-Redaktionsmuster fuer Logs, Span- und Metrik-Attribute; ungueltige Muster brechen den Start ab |
+| `jclaw.run-history.max-bytes` | `10485760` (10 MiB) | Speicherbudget fuer gespeicherte Run-Trajektorien in Bytes; `0` = unbegrenzt. Ueber dem Budget werden aelteste abgeschlossene Trajektorien archiviert und entfernt (P4-27) |
+| `jclaw.run-history.retention-days` | `30` | Aufbewahrung abgeschlossener Trajektorien in Tagen; `0` = unbegrenzt. Abgelaufene Trajektorien werden vorher archiviert (P4-27) |
+| `jclaw.run-history.archive-dir` | `./run-history-archive` | Zielverzeichnis fuer das JSON-Archiv (eine Datei je Lauf) |
 
 ## Observability (Issue #52)
 
@@ -478,6 +481,7 @@ Request-Body:
 
 * `prompt` (Pflicht): Die Aufgabe für den Agenten.
 * `contextId` (optional): Aktiviert das Konversations-Memory. Identische `contextId`-Werte teilen sich denselben Gesprächsverlauf.
+* `runId` (optional): Idempotenzschluessel fuer den Lauf (P4-30). Ein abgeschlossener Lauf mit derselben `runId` liefert die gespeicherte Antwort ohne erneuten Modellaufruf; ein unterbrochener oder laufender Lauf antwortet mit HTTP 409.
 
 Antwort (HTTP 200):
 
@@ -808,6 +812,9 @@ Zusätzlich zur Agent-API stehen Gateway-Endpoints zur Verfügung:
 | `/api/v1/auth/tokens/{id}` | DELETE | API-Token löschen |
 | `/api/v1/audit/events` | GET | Audit-Ereignisse filtern und paginieren (`from`, `to`, `eventType`, `outcome`, `actor`, `page`, `size`) |
 | `/api/v1/audit/verify` | GET | Integritaet des Audit-Ledgers pruefen (Sequenz, Hash-Kette, Anchor) |
+| `/api/v1/run-history` | GET | Run-Trajektorien auflisten (optional `sessionId`, `limit`) |
+| `/api/v1/run-history/{runId}` | GET | Einzelne Trajektorie inklusive Tool-Aufrufen und Status |
+| `/api/v1/run-history/automations` | GET | Automation-Claims (Cron-Jobs, Follow-ups) mit Status, z. B. `INTERRUPTED` nach Neustart |
 | `/api/v1/cron-jobs` | GET | Alle Cron-Jobs auflisten |
 | `/api/v1/cron-jobs` | POST | Neuen Cron-Job erstellen (`{"name": "...", "cronExpression": "0 */6 * * *", "prompt": "..."}`) |
 | `/api/v1/cron-jobs/{id}` | GET | Einzelnen Cron-Job abfragen |
@@ -996,6 +1003,7 @@ Wiederkehrende Agent-Jobs mit Cron-Ausdrücken:
 * **Cron-Syntax:** 5 Felder — `Minute Stunde Tag Monat Wochentag` (z.B. `0 */6 * * *` = alle 6 Stunden)
 * **REST-API:** `GET|POST|PUT|DELETE /api/v1/cron-jobs`, `POST /api/v1/cron-jobs/{id}/execute`
 * **Rechte-Vererbung (P4-31):** Ein Job speichert den Aufrufer-Kontext beim Anlegen und läuft bei jeder Ausführung mit dessen Rechten, Sandbox-Regeln und Kommunikationsgrenzen
+* **Idempotente geplante Laeufe (P4-30):** Vor der Ausfuehrung wird ein dauerhafter Claim `cron:<jobId>:<geplanter Zeitpunkt>` angelegt. Existiert er nach einem Neustart bereits, wird der Lauf wiedererkannt, der Plan fortgeschrieben und kein Listener erneut aufgerufen. Manuelle Aufrufe ueber `/execute` laufen weiterhin bei jedem Aufruf.
 
 ### Goals & Follow-up-Queue (P4-07)
 
@@ -1006,7 +1014,7 @@ Dauerhaftes Session-Ziel und persistente Folge-Prompts (OpenClaw 2026.8.x):
 * **Model-Tools (OpenClaw-Spiegel):** `get_goal` (Status/Objective/Budget lesen), `create_goal` (nur auf ausdrücklichen Wunsch, optionales positives `token_budget`), `update_goal` (`complete`/`blocked` + optionale Notiz) — Pause/Resume/Clear bleiben Operator-/Session-Controls
 * **Session-Reset-Cleanup:** Auto-Reset (daily/idle), Session-Löschung und Session-Neuanlage löschen das Session-Ziel — kein verwaistes `session_goal` (OpenClaw: `/new` und `/reset` starten frischen Session-Kontext)
 * **Goal-Composer-UI:** Control-UI-Panel „Ziele" mit Laden/Start/Edit/Pause/Resume/Block/Complete/Clear (Enter lädt, 404 zeigt „kein Ziel"), Session-Kachel-Shortcut „Ziel"; Rendering ausschließlich über `textContent` (geprüft von `ControlUiResourceTest`, Spiegel-Test 983-987)
-* **Follow-up-Queue:** `follow_up`-Tabelle, enqueue/list/drain explizit — **keine Auto-Ausführung** beim Start (Deny-by-Default); offene Follow-ups werden beim Drain an den Agenten gesendet, Fehler lassen den Eintrag in der Queue; jeder Eintrag trägt den Aufrufer-Kontext des Enqueue-Aufrufs (P4-31)
+* **Follow-up-Queue:** `follow_up`-Tabelle, enqueue/list/drain explizit — **keine Auto-Ausführung** beim Start (Deny-by-Default); offene Follow-ups werden beim Drain an den Agenten gesendet, Fehler lassen den Eintrag in der Queue; jeder Eintrag trägt den Aufrufer-Kontext des Enqueue-Aufrufs (P4-31). Jeder Drain legt einen Claim `followup:<id>` an (P4-30): Ein abgeschlossener oder unterbrochener Follow-up wird ohne erneuten Agentenaufruf wiedererkannt und als zugestellt markiert; ein Fehler gibt den Claim frei und erlaubt einen spaeteren Versuch.
 * **REST-API:** `GET|POST|DELETE /api/v1/sessions/{id}/goal...`, `POST /api/v1/sessions/{id}/follow-ups`, `POST .../follow-ups/drain`
 
 ### Rechte-Vererbung für Hintergrundarbeit (P4-31)
@@ -1023,16 +1031,36 @@ Hintergrundarbeit, Cron-Jobs, Follow-ups und abgetrennte Läufe behalten die Rec
 Agent-Tasks asynchron im Hintergrund ausführen (OpenClaw 2026.8.x):
 
 * **Start ohne Blockieren:** `POST /api/v1/sessions/{id}/background-tasks` liefert sofort `202 Accepted` und führt den Prompt über den Agenten asynchron aus
-* **Persistenz:** `background_task`-Tabelle (H2) überlebt Gateway-Neustarts; verwaiste `RUNNING`-Tasks werden beim Start als `FAILED` markiert
+* **Persistenz:** `background_task`-Tabelle (H2) überlebt Gateway-Neustarts; die Uebernahme `PENDING`→`RUNNING` ist atomar (kein Task laeuft doppelt); verwaiste `RUNNING`-Tasks werden beim Start als `INTERRUPTED` wiedererkannt und nie erneut ausgefuehrt, nie gestartete `PENDING`-Tasks werden erneut eingeplant (P4-30)
 * **Completion-Benachrichtigung:** Status via `GET /api/v1/background-tasks/{id}` oder SSE-Push `GET /api/v1/background-tasks/{id}/events` (`event: completion` bei terminalem Status)
 * **Rechte-Vererbung (P4-31):** Beim Start wird der Aufrufer-Kontext gespeichert und im Hintergrund-Thread wieder aktiviert (siehe [Rechte-Vererbung für Hintergrundarbeit](#rechte-vererbung-für-hintergrundarbeit-p4-31))
 * **Composer-UI:** Hintergrund-Start aus dem Agent-Panel ohne Seitenwechsel („Im Hintergrund" → `POST /api/v1/sessions/{id}/background-tasks`) und Notification-Badge im Sidebar-Footer, das per SSE (`event: completion`) erscheint und beim Klick zum Agent-Status springt (geprüft von `ControlUiResourceTest`, Spiegel-Test 988-992)
+
+### Run-History mit Speicherbudget (P4-27)
+
+Jeder Agent-Lauf (Turn, Background-Task) wird als Trajektorie in der H2-Tabelle `agent_run` gespeichert (Migration `V5__run_history_and_recovery.sql`): Status, Herkunft, Session, Prompt, Antwort, Tool-Aufrufe, Iterationen und Token-Verbrauch. Laufende Laeufe stehen auf `RUNNING`, abgeschlossene auf `COMPLETED`, `FAILED` oder nach einem Neustart auf `INTERRUPTED` (P4-30).
+
+* **Speicherbudget (`jclaw.run-history.max-bytes`):** Die Summe der gespeicherten Trajektorien-Bytes wird begrenzt. Ueberschreitet sie das Budget, werden die aeltesten abgeschlossenen Trajektorien archiviert und danach aus der Datenbank geloescht; `RUNNING`-Trajektorien werden nie im Budget entfernt. `0` deaktiviert das Budget.
+* **Retention (`jclaw.run-history.retention-days`):** Abgeschlossene Trajektorien, die aelter als die Aufbewahrungsfrist sind, werden vor dem Loeschen archiviert. `0` deaktiviert die Retention.
+* **Archiv (`jclaw.run-history.archive-dir`):** Eine JSON-Datei je Lauf (`<runId>.json`) mit allen Trajektorienfeldern; unsichere Zeichen der Run-ID werden fuer den Dateinamen ersetzt. Die Datei wird erst vollstaendig geschrieben und dann verschoben. Schlaegt die Archivierung fehl, bleibt die Zeile erhalten (nichts geht verloren).
+* **REST-API:** `GET /api/v1/run-history` (optional `sessionId`, `limit`), `GET /api/v1/run-history/{runId}` und `GET /api/v1/run-history/automations`.
+* **Pruefung:** Budget und Retention laufen nach jedem abgeschlossenen Lauf sowie beim Gateway-Start (`RunRecoveryRunner`).
+
+### Crash-Recovery und idempotente Automationen (P4-30)
+
+Nach einem Gateway-Neustart werden unterbrochene Arbeit und Automationen wiedererkannt oder sicher fortgesetzt, ohne Arbeit doppelt auszufuehren:
+
+* **Agent-Turns:** Jeder Lauf wird vor dem Modellaufruf als `RUNNING` in `agent_run` angelegt. Bricht der Prozess ab, markiert `RunRecoveryRunner` ihn beim Start als `INTERRUPTED`. Ein Aufruf mit derselben optionalen `runId` (`POST /api/v1/tasks`) liefert bei `COMPLETED` die gespeicherte Antwort ohne Modellaufruf und bei `RUNNING`/`INTERRUPTED`/`FAILED` HTTP 409 mit `runId` und `status`.
+* **Background-Tasks:** `PENDING`-Tasks werden beim Start erneut eingeplant; die atomare Uebernahme `PENDING`→`RUNNING` verhindert doppelte Ausfuehrung. Verwaiste `RUNNING`-Tasks werden `INTERRUPTED`.
+* **Cron-Jobs:** Geplante Laeufe beanspruchen den Schluessel `cron:<jobId>:<geplanter Zeitpunkt>` atomar in `automation_run`. Ein vorhandener Claim (auch `INTERRUPTED` nach einem Neustart) wird wiedererkannt: Der Job-Plan wird fortgeschrieben, die Listener laufen nicht erneut. Manuelle Laeufe erhalten jedes Mal einen neuen Schluessel.
+* **Follow-ups:** Der Drain beansprucht `followup:<id>` vor der Ausfuehrung. Ein wiedererkannter `COMPLETED`- oder `INTERRUPTED`-Claim wird ohne erneuten Agentenaufruf als zugestellt markiert; ein Ausfuehrungsfehler gibt den Claim frei.
+* **Aufraeumen:** `RunRecoveryRunner` entfernt abgeschlossene Automation-Claims aelter als `jclaw.run-history.retention-days` und wendet Retention und Speicherbudget der Run-History an.
 
 ### Paritäts-Testsuite (P4-05)
 
 Automatisierte Konformitäts-Checks als CI-Gate (Basis für P4-16 Stable API) im Paket `biz.brumm.conformity`:
 
-* **API-Surface:** `ApiSurfaceConformityTest` introspiziert `RequestMappingHandlerMapping` und erzwingt den 1:1-Abgleich mit dem deklarierten API-Contract (60 Endpoints) — neue/entfernte/umbenannte Routen brechen den Test
+* **API-Surface:** `ApiSurfaceConformityTest` introspiziert `RequestMappingHandlerMapping` und erzwingt den 1:1-Abgleich mit dem deklarierten API-Contract (125 Endpoints) — neue/entfernte/umbenannte Routen brechen den Test
 * **Konfig-Konformität:** OpenClaw-Referenz-Fixiture (`fixtures/config/openclaw-reference.json5`) muss laden und validieren; legitime OpenClaw-Sektionen (`channels`, `security`, `auth`, `memory`, `compaction`, `background`, `config`) werden akzeptiert, unbekannte Sektionen bleiben strikt verboten
 * **Guardrail-Deny-by-Default-Gate:** Guardrail-Beans verdrahtet; alle Feature-Schalter und Policy-Listen im Auslieferungszustand aus
 * **Tool-Schema:** aktivierte Agent-Tools liefern wohlgeformte LLM-Schemas (Name, Beschreibung, `type: object`); Kern-Tools `calculate`/`getCurrentDateTime` immer exponiert

@@ -4,7 +4,9 @@ import biz.brumm.domain.model.AgentCommand;
 import biz.brumm.domain.model.AgentResponse;
 import biz.brumm.domain.model.ToolInvocation;
 import biz.brumm.domain.port.in.ExecuteTaskUseCase;
+import biz.brumm.domain.model.RunStatus;
 import biz.brumm.domain.service.AgentLoopLimitExceededException;
+import biz.brumm.domain.service.DuplicateRunException;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
@@ -99,6 +101,34 @@ class TaskRestControllerTest {
 
         verify(executeTaskUseCase).handle(argThat(command -> command.prompt().equals("Hallo")
                 && command.contextId() == null));
+    }
+
+    @Test
+    void postWithRunIdForwardsIdempotencyKey() throws Exception {
+        when(executeTaskUseCase.handle(argThat(command -> "turn-7".equals(command.runId()))))
+                .thenReturn(AgentResponse.of("ok"));
+
+        mockMvc.perform(post("/api/v1/tasks")
+                        .contentType(APPLICATION_JSON)
+                        .content("""
+                                {"prompt":"Aufgabe","contextId":"c1","runId":"turn-7"}"""))
+                .andExpect(status().isOk());
+
+        verify(executeTaskUseCase).handle(argThat(command -> "turn-7".equals(command.runId())));
+    }
+
+    @Test
+    void postWithInterruptedRunIdReturnsConflict() throws Exception {
+        when(executeTaskUseCase.handle(any(AgentCommand.class)))
+                .thenThrow(new DuplicateRunException("turn-7", RunStatus.INTERRUPTED));
+
+        mockMvc.perform(post("/api/v1/tasks")
+                        .contentType(APPLICATION_JSON)
+                        .content("""
+                                {"prompt":"Aufgabe","runId":"turn-7"}"""))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.runId").value("turn-7"))
+                .andExpect(jsonPath("$.status").value("INTERRUPTED"));
     }
 
     @Test

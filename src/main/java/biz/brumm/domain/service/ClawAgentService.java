@@ -9,6 +9,9 @@ import biz.brumm.domain.model.AuditEventTypes;
 import biz.brumm.domain.model.AuditOutcome;
 import biz.brumm.domain.model.CallerContext;
 import biz.brumm.domain.model.RunBudget;
+import biz.brumm.domain.model.RunKind;
+import biz.brumm.domain.model.RunStatus;
+import biz.brumm.domain.model.RunTrajectory;
 import biz.brumm.domain.model.Session;
 import biz.brumm.domain.model.SessionGoal;
 import biz.brumm.domain.model.Skill;
@@ -65,6 +68,7 @@ public class ClawAgentService implements ExecuteTaskUseCase {
     private final AuditService auditService;
     private final RunBudgetProperties runBudgetProperties;
     private final TelemetryPort telemetry;
+    private final RunHistoryService runHistoryService;
 
     public ClawAgentService(AiProviderPort aiProviderPort, ClawAgentProperties properties,
                             SkillProperties skillProperties, SkillProvider skillProvider,
@@ -91,12 +95,22 @@ public class ClawAgentService implements ExecuteTaskUseCase {
                 pluginHooks, goalService, auditService, runBudgetProperties, TelemetryPort.noop());
     }
 
-    @Autowired
     public ClawAgentService(AiProviderPort aiProviderPort, ClawAgentProperties properties,
                             SkillProperties skillProperties, SkillProvider skillProvider,
                             SessionService sessionService, PluginHookDispatcher pluginHooks,
                             GoalService goalService, AuditService auditService,
                             RunBudgetProperties runBudgetProperties, TelemetryPort telemetry) {
+        this(aiProviderPort, properties, skillProperties, skillProvider, sessionService, pluginHooks,
+                goalService, auditService, runBudgetProperties, telemetry, null);
+    }
+
+    @Autowired
+    public ClawAgentService(AiProviderPort aiProviderPort, ClawAgentProperties properties,
+                            SkillProperties skillProperties, SkillProvider skillProvider,
+                            SessionService sessionService, PluginHookDispatcher pluginHooks,
+                            GoalService goalService, AuditService auditService,
+                            RunBudgetProperties runBudgetProperties, TelemetryPort telemetry,
+                            RunHistoryService runHistoryService) {
         this.aiProviderPort = aiProviderPort;
         this.properties = properties;
         this.skillProperties = skillProperties;
@@ -108,14 +122,81 @@ public class ClawAgentService implements ExecuteTaskUseCase {
         this.runBudgetProperties = runBudgetProperties == null
                 ? RunBudgetProperties.defaults() : runBudgetProperties;
         this.telemetry = telemetry == null ? TelemetryPort.noop() : telemetry;
+        this.runHistoryService = runHistoryService;
     }
 
     @Override
     public AgentResponse handle(AgentCommand command) {
         CallerContext caller = command.caller() != null
                 ? command.caller() : CallerContextHolder.currentOrDefault();
+        String runId = command.runId() == null ? UUID.randomUUID().toString() : command.runId();
+        RunKind kind = command.kind() == null ? RunKind.TURN : command.kind();
+        RunTracking tracking = beginRun(command, runId, kind, this.runHistoryService);
+        if (tracking.replay() != null) {
+            return tracking.replay();
+        }
         try (var _ = CallerContextHolder.activate(caller)) {
-            return handleWithCaller(command, caller);
+            try {
+                AgentResponse response = handleWithCaller(command, caller);
+                if (tracking.tracked()) {
+                    completeRun(tracking.history(), tracking.runId(), response);
+                }
+                return response;
+            } catch (RuntimeException e) {
+                if (tracking.tracked()) {
+                    failRun(tracking.history(), tracking.runId(), e);
+                }
+                throw e;
+            }
+        }
+    }
+
+    private RunTracking beginRun(AgentCommand command, String runId, RunKind kind, RunHistoryService history) {
+        if (history == null) {
+            return RunTracking.UNTRACKED;
+        }
+        try {
+            if (history.tryStart(runId, kind, command.contextId(), command.prompt())) {
+                return new RunTracking(history, runId, true, null);
+            }
+            return recognizeExistingRun(history, runId);
+        } catch (DuplicateRunException e) {
+            throw e;
+        } catch (RuntimeException e) {
+            log.warn("Run-History nicht verfuegbar; Lauf '{}' laeuft ohne Trajektorie weiter: {}",
+                    runId, e.getMessage());
+            return RunTracking.UNTRACKED;
+        }
+    }
+
+    private RunTracking recognizeExistingRun(RunHistoryService history, String runId) {
+        RunTrajectory existing = history.findById(runId).orElse(null);
+        if (existing != null && existing.status() == RunStatus.COMPLETED) {
+            log.info("Lauf '{}' ist bereits abgeschlossen; gespeicherte Antwort wird wiedererkannt.", runId);
+            return new RunTracking(history, runId, false, existing.toAgentResponse());
+        }
+        RunStatus status = existing == null ? RunStatus.RUNNING : existing.status();
+        throw new DuplicateRunException(runId, status);
+    }
+
+    private record RunTracking(RunHistoryService history, String runId, boolean tracked, AgentResponse replay) {
+
+        static final RunTracking UNTRACKED = new RunTracking(null, null, false, null);
+    }
+
+    private void completeRun(RunHistoryService history, String runId, AgentResponse response) {
+        try {
+            history.complete(runId, response);
+        } catch (RuntimeException e) {
+            log.warn("Run-History fuer Lauf '{}' konnte nicht abgeschlossen werden: {}", runId, e.getMessage());
+        }
+    }
+
+    private void failRun(RunHistoryService history, String runId, Throwable error) {
+        try {
+            history.fail(runId, error.getMessage());
+        } catch (RuntimeException e) {
+            log.warn("Run-History fuer Lauf '{}' konnte nicht als FAILED markiert werden: {}", runId, e.getMessage());
         }
     }
 

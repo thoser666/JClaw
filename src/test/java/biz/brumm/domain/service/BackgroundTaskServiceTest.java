@@ -24,6 +24,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -55,8 +56,32 @@ class BackgroundTaskServiceTest {
         }
 
         @Override
-        public int markOrphanedRunningAsFailed(String message) {
-            return 0;
+        public boolean claimPending(String id, Instant startedAt) {
+            BackgroundTask task = tasks.get(id);
+            if (task == null || task.status() != BackgroundTaskStatus.PENDING) {
+                return false;
+            }
+            tasks.put(id, task.withStarted(startedAt));
+            return true;
+        }
+
+        @Override
+        public List<BackgroundTask> findPending() {
+            return new ArrayList<>(tasks.values().stream()
+                    .filter(task -> task.status() == BackgroundTaskStatus.PENDING)
+                    .toList());
+        }
+
+        @Override
+        public int markOrphanedRunningAsInterrupted(String message) {
+            int count = 0;
+            for (BackgroundTask task : List.copyOf(tasks.values())) {
+                if (task.status() == BackgroundTaskStatus.RUNNING) {
+                    tasks.put(task.id(), task.withInterrupted(message, Instant.now(), task.startedAt()));
+                    count++;
+                }
+            }
+            return count;
         }
     }
 
@@ -145,6 +170,54 @@ class BackgroundTaskServiceTest {
         assertThat(capturedCommand.get().caller()).isEqualTo(restricted);
         assertThat(CallerContextHolder.current()).isNull();
         assertThat(store.findById(submitted.id()).orElseThrow().status()).isEqualTo(BackgroundTaskStatus.COMPLETED);
+    }
+
+    @Test
+    void runExecutesClaimedTaskOnlyOnce() {
+        when(executeTaskUseCase.handle(any())).thenReturn(AgentResponse.of("Ergebnis"));
+        BackgroundTask pending = new BackgroundTask("bt-once", "s1", "Prompt", BackgroundTaskStatus.PENDING,
+                null, null, Instant.now(), null, null);
+        store.save(pending);
+
+        BackgroundTask first = service.run("bt-once");
+        BackgroundTask second = service.run("bt-once");
+
+        assertThat(first.status()).isEqualTo(BackgroundTaskStatus.COMPLETED);
+        assertThat(second.status()).isEqualTo(BackgroundTaskStatus.COMPLETED);
+        verify(executeTaskUseCase, times(1)).handle(any());
+    }
+
+    @Test
+    void startPassesDeterministicRunIdAndBackgroundKind() {
+        AtomicReference<AgentCommand> captured = new AtomicReference<>();
+        ExecuteTaskUseCase capturing = command -> {
+            captured.set(command);
+            return AgentResponse.of("ok");
+        };
+        BackgroundTaskService capturingService = new BackgroundTaskService(store, capturing, Runnable::run);
+
+        BackgroundTask submitted = capturingService.start("s1", "Aufgabe");
+
+        assertThat(captured.get().runId()).isEqualTo("background:" + submitted.id());
+        assertThat(captured.get().kind()).isEqualTo(biz.brumm.domain.model.RunKind.BACKGROUND_TASK);
+    }
+
+    @Test
+    void resumePendingQueuesOnlyPendingTasks() {
+        when(executeTaskUseCase.handle(any())).thenReturn(AgentResponse.of("Ergebnis"));
+        List<Runnable> queued = new ArrayList<>();
+        BackgroundTaskService asyncService = new BackgroundTaskService(store, executeTaskUseCase, queued::add);
+        store.save(new BackgroundTask("p1", "s1", "Offen", BackgroundTaskStatus.PENDING, null, null,
+                Instant.now(), null, null));
+        store.save(new BackgroundTask("d1", "s1", "Fertig", BackgroundTaskStatus.COMPLETED, "ok", null,
+                Instant.now(), Instant.now(), Instant.now()));
+
+        List<BackgroundTask> resumed = asyncService.resumePending();
+
+        assertThat(resumed).extracting(BackgroundTask::id).containsExactly("p1");
+        assertThat(queued).hasSize(1);
+        queued.get(0).run();
+        assertThat(store.findById("p1").orElseThrow().status()).isEqualTo(BackgroundTaskStatus.COMPLETED);
     }
 
     @Test

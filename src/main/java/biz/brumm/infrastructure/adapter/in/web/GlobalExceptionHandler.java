@@ -2,6 +2,7 @@ package biz.brumm.infrastructure.adapter.in.web;
 
 import biz.brumm.domain.service.AgentLoopLimitExceededException;
 import biz.brumm.domain.service.AuditWriteException;
+import biz.brumm.domain.service.DuplicateRunException;
 import biz.brumm.domain.service.GoalOperationException;
 import biz.brumm.domain.service.RunBudgetExceededException;
 import biz.brumm.domain.service.SkillWorkshopException;
@@ -38,6 +39,14 @@ public class GlobalExceptionHandler {
                 "budgetType", ex.kind().name(),
                 "limit", String.valueOf(ex.limit()),
                 "used", String.valueOf(ex.used())));
+    }
+
+    @ExceptionHandler(DuplicateRunException.class)
+    public ResponseEntity<Map<String, String>> handleDuplicateRun(DuplicateRunException ex) {
+        return ResponseEntity.status(HttpStatus.CONFLICT).body(Map.of(
+                "error", ex.getMessage(),
+                "runId", ex.runId(),
+                "status", ex.status().name()));
     }
 
     @ExceptionHandler(GoalOperationException.class)

@@ -20,6 +20,7 @@ public class H2BackgroundTaskStore implements BackgroundTaskStore {
 
     private static final String SELECT_COLUMNS =
             "id, session_id, prompt, status, result, error_message, created_at, started_at, completed_at, caller_context";
+    private static final String SELECT_BASE = "SELECT " + SELECT_COLUMNS + " FROM background_task ";
 
     private final JdbcTemplate jdbc;
 
@@ -48,7 +49,7 @@ public class H2BackgroundTaskStore implements BackgroundTaskStore {
     @Override
     public Optional<BackgroundTask> findById(String id) {
         List<BackgroundTask> results = jdbc.query(
-                "SELECT " + SELECT_COLUMNS + " FROM background_task WHERE id = ?",
+                SELECT_BASE + "WHERE id = ?",
                 taskRowMapper(), id);
         return results.stream().findFirst();
     }
@@ -56,14 +57,29 @@ public class H2BackgroundTaskStore implements BackgroundTaskStore {
     @Override
     public List<BackgroundTask> findBySessionId(String sessionId) {
         return jdbc.query(
-                "SELECT " + SELECT_COLUMNS + " FROM background_task WHERE session_id = ? ORDER BY created_at DESC",
+                SELECT_BASE + "WHERE session_id = ? ORDER BY created_at DESC",
                 taskRowMapper(), sessionId);
     }
 
     @Override
-    public int markOrphanedRunningAsFailed(String message) {
+    public boolean claimPending(String id, Instant startedAt) {
         return jdbc.update(
-                "UPDATE background_task SET status = 'FAILED', error_message = ?, completed_at = CURRENT_TIMESTAMP " +
+                "UPDATE background_task SET status = 'RUNNING', started_at = ? " +
+                        "WHERE id = ? AND status = 'PENDING'",
+                toTimestamp(startedAt), id) > 0;
+    }
+
+    @Override
+    public List<BackgroundTask> findPending() {
+        return jdbc.query(
+                SELECT_BASE + "WHERE status = 'PENDING' ORDER BY created_at",
+                taskRowMapper());
+    }
+
+    @Override
+    public int markOrphanedRunningAsInterrupted(String message) {
+        return jdbc.update(
+                "UPDATE background_task SET status = 'INTERRUPTED', error_message = ?, completed_at = CURRENT_TIMESTAMP " +
                         "WHERE status = 'RUNNING'",
                 message);
     }

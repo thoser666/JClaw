@@ -1,5 +1,6 @@
 package biz.brumm.config;
 
+import biz.brumm.domain.port.out.AutomationRunStore;
 import biz.brumm.domain.port.out.CronJobStore;
 import biz.brumm.domain.port.out.PluginHookDispatcher;
 import biz.brumm.domain.service.CronSchedulerService;
@@ -16,7 +17,8 @@ public class CronConfiguration {
 
     @Bean
     public CronSchedulerService cronSchedulerService(CronJobStore cronJobStore, CronProperties cronProperties,
-                                                     PluginHookDispatcher pluginHooks) {
-        return new CronSchedulerService(cronJobStore, cronProperties, pluginHooks);
+                                                     PluginHookDispatcher pluginHooks,
+                                                     AutomationRunStore automationRunStore) {
+        return new CronSchedulerService(cronJobStore, cronProperties, pluginHooks, automationRunStore);
     }
 }
