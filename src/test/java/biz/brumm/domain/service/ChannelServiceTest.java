@@ -2,6 +2,7 @@ package biz.brumm.domain.service;
 
 import biz.brumm.config.GuardrailProperties;
 import biz.brumm.config.PromptInjectionProperties;
+import biz.brumm.config.TaintTrackingProperties;
 import biz.brumm.domain.model.*;
 import biz.brumm.domain.port.out.ChannelAdapter;
 import biz.brumm.domain.port.out.ChannelStore;
@@ -220,6 +221,57 @@ class ChannelServiceTest {
 
         assertThat(accepted).isTrue();
         verify(channelStore).saveMessage(msg);
+    }
+
+    @Test
+    void handleInboundMarksActiveRunAsTaintedWhenTrackingIsEnabled() {
+        ChannelService tracked = new ChannelService(channelStore, List.of(telegramAdapter),
+                guardDisabled(), pluginHooks, null, null,
+                new TaintTracker(new TaintTrackingProperties(true, null, null)));
+        ChannelMessage msg = ChannelMessage.inbound("ch-1", "ext-1", "Externer Inhalt",
+                "u1", "Max", null, "sess-1");
+        TaintState state = new TaintState();
+
+        boolean accepted;
+        try (var _ = TaintContext.activate(state)) {
+            accepted = tracked.handleInbound(msg);
+        }
+
+        assertThat(accepted).isTrue();
+        assertThat(state.sources()).singleElement().satisfies(source -> {
+            assertThat(source.kind()).isEqualTo(TaintSourceKind.CHANNEL);
+            assertThat(source.reference()).isEqualTo("ch-1");
+        });
+    }
+
+    @Test
+    void handleInboundDoesNotMarkRunWhenTrackingIsDisabled() {
+        ChannelService tracked = new ChannelService(channelStore, List.of(telegramAdapter),
+                guardDisabled(), pluginHooks, null, null, TaintTracker.disabled());
+        ChannelMessage msg = ChannelMessage.inbound("ch-1", "ext-1", "Externer Inhalt",
+                "u1", "Max", null, "sess-1");
+        TaintState state = new TaintState();
+
+        try (var _ = TaintContext.activate(state)) {
+            tracked.handleInbound(msg);
+        }
+
+        assertThat(state.isTainted()).isFalse();
+    }
+
+    @Test
+    void handleInboundWithoutActiveRunDoesNotLeakTaint() {
+        ChannelService tracked = new ChannelService(channelStore, List.of(telegramAdapter),
+                guardDisabled(), pluginHooks, null, null,
+                new TaintTracker(new TaintTrackingProperties(true, null, null)));
+        ChannelMessage msg = ChannelMessage.inbound("ch-1", "ext-1", "Externer Inhalt",
+                "u1", "Max", null, "sess-1");
+
+        boolean accepted = tracked.handleInbound(msg);
+
+        assertThat(accepted).isTrue();
+        assertThat(TaintContext.current()).isNull();
+        assertThat(TaintContext.isTainted()).isFalse();
     }
 
     @Test

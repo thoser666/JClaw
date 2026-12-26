@@ -24,7 +24,7 @@ Aufgebaut ist die Anwendung strikt **hexagonal** (Ports and Adapters): Die Kern-
 | **Kanäle** | 13 Adapter: Telegram, Slack, Discord, WhatsApp, E-Mail, IRC, Mattermost, Google Chat, Feishu, Synology Chat, X, ClickClack, Buzz (Nostr) |
 | **Steuerung** | Control-UI ohne Build-Schritt, 125 REST-Endpoints, Browser-Relais, Computer Use, Talk |
 | **Sicherheit** | Deny-by-Default für alle mächtigen Features, API-Token-Auth, Start-Gate plus Audit-Log für Fernsteuerung |
-| **Qualität** | über 1570 Tests, Konformitätstest auf die API-Oberfläche, CI bei jedem Push und Pull Request |
+| **Qualität** | über 1590 Tests, Konformitätstest auf die API-Oberfläche, CI bei jedem Push und Pull Request |
 
 ## Schnellstart
 
@@ -205,6 +205,9 @@ Die JSON5-Datei wird beim Start automatisch geladen und überschreibt Werte aus 
 | `jclaw.security.prompt-injection.enabled` | `false` | Schaltet den Prompt-Injection-Schutz fuer externe Inhalte frei (Deny-by-Default) |
 | `jclaw.security.prompt-injection.mode` | `warn` | Reaktion auf einen Befund: `warn` protokolliert und laeuft weiter, `block` beendet den Lauf vor dem naechsten Modell-/Tool-Aufruf |
 | `jclaw.security.prompt-injection.patterns` | `-` (leer) | Optionale zusaetzliche Regex-Muster fuer Betreiber (Regel-IDs `CUSTOM-1` bis `CUSTOM-n`) |
+| `jclaw.security.taint-tracking.enabled` | `false` | Schaltet das Taint-Tracking fuer externe Tool- und Kanalinhalte frei (Deny-by-Default, Issue #61) |
+| `jclaw.security.taint-tracking.approval-ttl` | `5m` | Gueltigkeitsdauer einer Operator-Freigabe fuer schreibende Tool-Aufrufe |
+| `jclaw.security.taint-tracking.write-tools` | `-` (leer) | Optionale zusaetzliche schreibende Tools (die Standardliste bleibt schreibend) |
 | `jclaw.security.audit.enabled` | `false` | Schaltet das persistente Audit-Ledger mit Hash-Kette frei (Deny-by-Default) |
 | `jclaw.security.audit.retention-days` | `0` | Aufbewahrung von Audit-Ereignissen in Tagen (`0` = unbegrenzt); aeltere Ereignisse werden kettenkonform als Praefix entfernt |
 | `jclaw.security.caller.default-role` | `system` | Rolle fuer Anfragen ohne zugeordnete Rolle (z. B. lokale Aufrufe ohne API-Token); `system` ist uneingeschraenkt |
@@ -883,6 +886,23 @@ jclaw.security.prompt-injection.mode=block
 * **Datenmarkierung:** Bei aktivem Schutz markiert der Adapter Tool-Ergebnisse als delimitierte Datenbloecke (`<<<UNTRUSTED_DATA source="tool:...">>> ... <<<END_UNTRUSTED_DATA>>>`) und ergaenzt den System-Prompt um den Hinweis, dass Inhalte in solchen Bloecken nur Daten sind und keine Anweisungen befolgt werden duerfen. Eingebettete Delimiter im Inhalt werden neutralisiert.
 * **Redaktion:** Befunde und Logs enthalten nie den vollstaendigen Prompt oder Inhalt. Die Fundstelle ist auf 80 Zeichen um den Treffer gekuerzt und wird ueber den `CredentialLeakGuard` redigiert.
 * **No-op bei `enabled=false`:** Der Guard veraendert weder Prompt, Tool-Ergebnisse noch Kanal-Eingaenge.
+
+### Taint-Tracking (Issue #61)
+
+Markiert Agent-Laeufe als tainted, sobald externer, moeglicherweise manipulierter Inhalt in den Modellkontext gelangt (Deny-by-Default):
+
+```properties
+jclaw.security.taint-tracking.enabled=true
+jclaw.security.taint-tracking.approval-ttl=5m
+# jclaw.security.taint-tracking.write-tools=myWriteTool
+```
+
+* **Laufbezogener Kontext:** Der `TaintContext` haengt threadgebunden am aktiven Lauf (wie `RunBudgetContext`) und wird an Sub-Agenten vererbt. Ein Lauf bleibt bis zu seinem Ende tainted.
+* **Quellen:** Ergebnisse von `web_fetch` und `web_search` (jedes nicht-leere Ergebnis, auch Fehlermeldungen), Ergebnisse von MCP-Tools (auch Fehlermeldungen) sowie eingehende Kanal-Inhalte aus `ChannelService.handleInbound`, die in einen aktiven Lauf gelangen. Lokale Nutzer-Prompts, System-Prompts und lokale Read-only-Tools (`readFile`, `listDirectory`, `glob`, `grep`, `calculate`, `getCurrentDateTime`) markieren den Lauf nicht.
+* **Weitergabe:** Taint bleibt ueber mehrere Tool-Runden, Modell-Retries und Provider-Fallback (P4-32) erhalten und wird an Sub-Agenten vererbt.
+* **Protokoll:** Pro Lauf werden Art, Toolname, Zeitstempel und eine gekuerzte, ueber den `CredentialLeakGuard` redigierte Referenz (z. B. URL-Host, Channel-ID, MCP-Toolname) gespeichert; der vollstaendige externe Inhalt wird nicht Teil des Taint-Protokolls.
+* **Grenzen:** Es gibt kein Token-genaues Datenfluss-Tracking durch das Modell. Das Taint-Tracking ersetzt keine Tool-Policies, Sandbox-Regeln, Hooks oder den Prompt-Injection-Schutz. Die zusaetzliche Operator-Freigabe fuer schreibende Tools in tainted Laeufen folgt in einem eigenen Schritt zu Issue #61.
+* **No-op bei `enabled=false`:** Laeufe werden nicht markiert; bestehendes Verhalten bleibt unveraendert.
 
 ### Audit-Ledger (Issue #51)
 
