@@ -1,6 +1,7 @@
 package biz.brumm.domain.service;
 
 import biz.brumm.config.CronProperties;
+import biz.brumm.domain.model.CallerContext;
 import biz.brumm.domain.model.CronJob;
 import biz.brumm.domain.port.out.CronJobStore;
 import biz.brumm.domain.port.out.PluginHookDispatcher;
@@ -13,6 +14,7 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -109,6 +111,50 @@ class CronSchedulerServiceTest {
 
         assertThat(updated.nextRunAt()).isNotNull();
         assertThat(updated.nextRunAt()).isAfter(Instant.now().minusSeconds(1));
+    }
+
+    @Test
+    void createJobStoresCurrentCallerContext() {
+        when(cronJobStore.save(any(CronJob.class))).thenAnswer(inv -> inv.getArgument(0));
+        CallerContext restricted = new CallerContext("token:k1", Set.of("readFile"), false, false, Set.of("ch-1"));
+        CronJob saved;
+
+        try (var _ = CallerContextHolder.activate(restricted)) {
+            saved = schedulerService.createJob("Test", "0 */6 * * *", "Prompt", "ctx-1");
+        }
+
+        assertThat(saved.caller()).isEqualTo(restricted);
+    }
+
+    @Test
+    void executeJobActivatesStoredCallerContextForListeners() {
+        CallerContext restricted = new CallerContext("token:k1", Set.of("readFile"), false, false, Set.of("ch-1"));
+        AtomicReference<CallerContext> seenByListener = new AtomicReference<>();
+        schedulerService.addListener((prompt, ctx) -> seenByListener.set(CallerContextHolder.current()));
+        Instant future = Instant.now().plusSeconds(3600);
+        CronJob job = new CronJob("1", "Test", "0 */6 * * *", "P", null,
+                true, null, future, Instant.now(), restricted);
+        when(cronJobStore.save(any())).thenReturn(job);
+
+        schedulerService.executeJob(job);
+
+        assertThat(seenByListener.get()).isEqualTo(restricted);
+        assertThat(CallerContextHolder.current()).isNull();
+    }
+
+    @Test
+    void legacyJobWithoutCallerRunsAsSystem() {
+        AtomicReference<CallerContext> seenByListener = new AtomicReference<>();
+        schedulerService.addListener((prompt, ctx) -> seenByListener.set(CallerContextHolder.current()));
+        Instant future = Instant.now().plusSeconds(3600);
+        CronJob job = new CronJob("1", "Test", "0 */6 * * *", "P", null,
+                true, null, future, Instant.now());
+        when(cronJobStore.save(any())).thenReturn(job);
+
+        schedulerService.executeJob(job);
+
+        assertThat(seenByListener.get()).isEqualTo(CallerContext.system());
+        assertThat(CallerContextHolder.current()).isNull();
     }
 
     @Test

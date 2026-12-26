@@ -1,7 +1,9 @@
 package biz.brumm.domain.service;
 
+import biz.brumm.domain.model.AgentCommand;
 import biz.brumm.domain.model.AgentResponse;
 import biz.brumm.domain.model.BackgroundTask;
+import biz.brumm.domain.model.CallerContext;
 import biz.brumm.domain.model.BackgroundTaskStatus;
 import biz.brumm.domain.port.in.ExecuteTaskUseCase;
 import biz.brumm.domain.port.out.BackgroundTaskStore;
@@ -13,7 +15,9 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -114,6 +118,33 @@ class BackgroundTaskServiceTest {
     void runSkipsMissingTask() {
         assertThat(service.run("missing")).isNull();
         verify(executeTaskUseCase, never()).handle(any());
+    }
+
+    @Test
+    void startCapturesCallerAndRunRestoresItInWorkerThread() {
+        CallerContext restricted = new CallerContext("token:k1", Set.of("readFile"), false, false, Set.of("ch-1"));
+        AtomicReference<CallerContext> activeDuringRun = new AtomicReference<>();
+        AtomicReference<AgentCommand> capturedCommand = new AtomicReference<>();
+        ExecuteTaskUseCase capturing = command -> {
+            activeDuringRun.set(CallerContextHolder.current());
+            capturedCommand.set(command);
+            return AgentResponse.of("ok");
+        };
+        List<Runnable> queued = new ArrayList<>();
+        BackgroundTaskService asyncService = new BackgroundTaskService(store, capturing, queued::add);
+        BackgroundTask submitted;
+        try (var _ = CallerContextHolder.activate(restricted)) {
+            submitted = asyncService.start("s1", "Aufgabe");
+        }
+
+        assertThat(submitted.caller()).isEqualTo(restricted);
+        assertThat(queued).hasSize(1);
+        queued.get(0).run();
+
+        assertThat(activeDuringRun.get()).isEqualTo(restricted);
+        assertThat(capturedCommand.get().caller()).isEqualTo(restricted);
+        assertThat(CallerContextHolder.current()).isNull();
+        assertThat(store.findById(submitted.id()).orElseThrow().status()).isEqualTo(BackgroundTaskStatus.COMPLETED);
     }
 
     @Test

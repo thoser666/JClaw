@@ -2,9 +2,11 @@ package biz.brumm.infrastructure.adapter.out.ai.tool;
 
 import biz.brumm.domain.model.AgentCommand;
 import biz.brumm.domain.model.AgentResponse;
+import biz.brumm.domain.model.CallerContext;
 import biz.brumm.domain.model.RunBudget;
 import biz.brumm.domain.port.out.AgentTool;
 import biz.brumm.domain.port.out.AiProviderPort;
+import biz.brumm.domain.service.CallerContextHolder;
 import biz.brumm.domain.service.RunBudgetContext;
 import biz.brumm.domain.service.RunBudgetExceededException;
 import org.slf4j.Logger;
@@ -57,8 +59,9 @@ public class SpawnAgentTool implements AgentTool {
             DEPTH.set(currentDepth + 1);
             log.info("Sub-Agent gestartet (Tiefe {}/{}).", currentDepth + 1, maxDepth);
 
+            CallerContext caller = CallerContextHolder.current();
             AgentCommand command = new AgentCommand(prompt,
-                    (contextId != null && !contextId.isBlank()) ? contextId : null, budget);
+                    (contextId != null && !contextId.isBlank()) ? contextId : null, budget, caller);
             AgentResponse response = aiProviderPort.execute(command, buildSubAgentPrompt(), maxDepth);
 
             log.info("Sub-Agent beendet (Tiefe {}): {} Iteration(en), {} Tool-Aufruf(e).",

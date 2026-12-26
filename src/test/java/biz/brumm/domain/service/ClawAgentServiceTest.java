@@ -9,6 +9,7 @@ import biz.brumm.domain.model.AgentCommand;
 import biz.brumm.domain.model.AgentResponse;
 import biz.brumm.domain.model.AuditEventTypes;
 import biz.brumm.domain.model.AuditOutcome;
+import biz.brumm.domain.model.CallerContext;
 import biz.brumm.domain.model.GoalStatus;
 import biz.brumm.domain.model.RunBudgetKind;
 import biz.brumm.domain.model.Session;
@@ -31,6 +32,7 @@ import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -92,6 +94,25 @@ class ClawAgentServiceTest {
         ArgumentCaptor<AgentCommand> captor = ArgumentCaptor.forClass(AgentCommand.class);
         verify(aiProviderPort).execute(captor.capture(), contains("JClaw"), eq(8));
         assertThat(captor.getValue().budget()).isNotNull();
+    }
+
+    @Test
+    void handlePassesActiveCallerContextToProviderAndRestoresIt() {
+        ClawAgentService service = new ClawAgentService(aiProviderPort, new ClawAgentProperties(8, 10),
+                new SkillProperties("./skills", List.of()), skillProvider, sessionService(), pluginHooks, goalService);
+        CallerContext restricted = new CallerContext("token:k1", Set.of("readFile"), false, false, Set.of("ch-1"));
+        when(skillProvider.findAll()).thenReturn(List.of());
+        when(aiProviderPort.execute(any(AgentCommand.class), any(String.class), anyInt()))
+                .thenReturn(AgentResponse.of("ok"));
+
+        try (var _ = CallerContextHolder.activate(restricted)) {
+            service.handle(new AgentCommand("Aufgabe", null));
+        }
+
+        ArgumentCaptor<AgentCommand> captor = ArgumentCaptor.forClass(AgentCommand.class);
+        verify(aiProviderPort).execute(captor.capture(), any(String.class), anyInt());
+        assertThat(captor.getValue().caller()).isEqualTo(restricted);
+        assertThat(CallerContextHolder.current()).isNull();
     }
 
     @Test

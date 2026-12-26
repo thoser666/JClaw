@@ -104,6 +104,7 @@ Das Projekt folgt der hexagonalen Struktur unter dem Package-Stamm `biz.brumm`:
 * **Laufzeit-Budgets (Issue #50):** Jeder Agent-Lauf erzwingt ein eigenes Budget fuer Wanduhrzeit (`jclaw.agent.budget.max-duration`, Default `5m`), Tool-Aufrufe (`jclaw.agent.budget.max-tool-calls`, Default `32`) und Tokens (`jclaw.agent.budget.max-tokens`, Default `0` = aus). Vor jedem Modell- und Tool-Aufruf wird geprueft; ein Budgetabbruch wirft `RunBudgetExceededException` mit Budgetart, Limit und Verbrauch (HTTP 429) und ist von Hook-Blockaden und dem Iterationslimit unterscheidbar. Sub-Agenten erben das Restbudget des Elternlaufs; `0` deaktiviert das jeweilige Limit.
 * **Tool-Policies (P1-08):** Über `jclaw.agent.tools.allow` / `.deny` lassen sich Werkzeuge freischalten oder sperren (Deny-by-Default; Deny schlägt Allow). Gesperrte Werkzeuge werden dem LLM gar nicht erst als Schema angeboten — analog zu OpenClaws `tools.allow`. Ruft das Modell ein gesperrtes oder unbekanntes Werkzeug trotzdem auf, wird der Aufruf abgewiesen: das Modell bekommt eine Fehlermeldung als Tool-Ergebnis und beendet den Lauf normal, statt dass der ganze Lauf abbricht.
 * **Spawn-Agent (P1-07):** Sub-Agenten bearbeiten eine Aufgabe eigenständig mit denselben Werkzeugen; die Rekursionstiefe ist konfigurierbar begrenzt (Deny-by-Default).
+* **Rechte-Vererbung (P4-31):** Hintergrundarbeit, Cron-Jobs, Follow-ups und Sub-Agenten erben Rechte, Sandbox-Regeln und Kommunikationsgrenzen des ursprünglichen Aufrufers (siehe [Rechte-Vererbung für Hintergrundarbeit](#rechte-vererbung-für-hintergrundarbeit-p4-31)).
 * **Fehlerbehandlung:** Ein globaler `@RestControllerAdvice` beantwortet ungültige Anfragen (z. B. leeren Prompt) mit HTTP 400 und einer Fehlermeldung.
 
 ### Gedächtnis
@@ -205,6 +206,11 @@ Die JSON5-Datei wird beim Start automatisch geladen und überschreibt Werte aus 
 | `jclaw.security.prompt-injection.patterns` | `-` (leer) | Optionale zusaetzliche Regex-Muster fuer Betreiber (Regel-IDs `CUSTOM-1` bis `CUSTOM-n`) |
 | `jclaw.security.audit.enabled` | `false` | Schaltet das persistente Audit-Ledger mit Hash-Kette frei (Deny-by-Default) |
 | `jclaw.security.audit.retention-days` | `0` | Aufbewahrung von Audit-Ereignissen in Tagen (`0` = unbegrenzt); aeltere Ereignisse werden kettenkonform als Praefix entfernt |
+| `jclaw.security.caller.default-role` | `system` | Rolle fuer Anfragen ohne zugeordnete Rolle (z. B. lokale Aufrufe ohne API-Token); `system` ist uneingeschraenkt |
+| `jclaw.security.caller.roles.<name>.tools` | `-` | Erlaubte Werkzeuge einer Rolle (leer bzw. nicht gesetzt = alle laut globaler Tool-Policy) |
+| `jclaw.security.caller.roles.<name>.shell` | `true` | Erlaubt der Rolle das Shell-Werkzeug `runCommand` (Sandbox-Regel) |
+| `jclaw.security.caller.roles.<name>.file-write` | `true` | Erlaubt der Rolle `writeFile` und `apply_patch` (Sandbox-Regel) |
+| `jclaw.security.caller.roles.<name>.channels` | `-` | Erlaubte Channel-IDs fuer ausgehende Nachrichten (nicht gesetzt = alle, leere Liste = keine; Kommunikationsgrenze) |
 | `jclaw.observability.otel.enabled` | `false` | Schaltet die optionale OpenTelemetry-Integration (Traces, Metriken, Logs per OTLP/HTTP) frei; `false` ist ein No-op ohne Exporter oder Netzwerkverbindung |
 | `jclaw.observability.otel.endpoint` | `http://localhost:4318` | OTLP/HTTP-Basis-URL des Collectors; Traces, Metriken und Logs werden unter `/v1/traces`, `/v1/metrics` und `/v1/logs` gesendet |
 | `jclaw.observability.otel.sample-rate` | `1.0` | Sampling-Rate fuer Traces, auf den Bereich `0.0` bis `1.0` begrenzt |
@@ -397,6 +403,7 @@ jclaw.agent.spawnagent.max-depth=3
 * Optional kann eine `contextId` übergeben werden, um den Konversationskontext zu teilen; ohne Angabe wird ein frischer Kontext verwendet.
 * Die Rekursionstiefe ist durch `max-depth` begrenzt (Standard: 3), um endlose Verschachtelung zu verhindern.
 * Sub-Agenten erben das Restbudget des Elternlaufs und koennen es nicht ueberschreiten. Ist das Budget bereits erschoepft, wird kein Sub-Agent gestartet.
+* Sub-Agenten erben auch den Aufrufer-Kontext (Rechte, Sandbox-Regeln, Kommunikationsgrenzen) und koennen ihn nicht erweitern (P4-31).
 * Bei Erreichen des Limits oder bei Fehlern gibt das Werkzeug eine Fehlermeldung zurueck; ein Lauf-Budgetabbruch wird als `RunBudgetExceededException` ausgewiesen.
 
 **Sicherheitshinweis:** `spawn_agent` ist mächtig und kann unerwartete Kosten verursachen. Standardmäßig ist das Werkzeug deaktiviert — aktivieren Sie es nur in kontrollierten Umgebungen.
@@ -988,6 +995,7 @@ Wiederkehrende Agent-Jobs mit Cron-Ausdrücken:
 * **Intervall:** `jclaw.cron.interval` (Standard: 60s) — Wie oft auf fällige Jobs geprüft wird
 * **Cron-Syntax:** 5 Felder — `Minute Stunde Tag Monat Wochentag` (z.B. `0 */6 * * *` = alle 6 Stunden)
 * **REST-API:** `GET|POST|PUT|DELETE /api/v1/cron-jobs`, `POST /api/v1/cron-jobs/{id}/execute`
+* **Rechte-Vererbung (P4-31):** Ein Job speichert den Aufrufer-Kontext beim Anlegen und läuft bei jeder Ausführung mit dessen Rechten, Sandbox-Regeln und Kommunikationsgrenzen
 
 ### Goals & Follow-up-Queue (P4-07)
 
@@ -998,8 +1006,17 @@ Dauerhaftes Session-Ziel und persistente Folge-Prompts (OpenClaw 2026.8.x):
 * **Model-Tools (OpenClaw-Spiegel):** `get_goal` (Status/Objective/Budget lesen), `create_goal` (nur auf ausdrücklichen Wunsch, optionales positives `token_budget`), `update_goal` (`complete`/`blocked` + optionale Notiz) — Pause/Resume/Clear bleiben Operator-/Session-Controls
 * **Session-Reset-Cleanup:** Auto-Reset (daily/idle), Session-Löschung und Session-Neuanlage löschen das Session-Ziel — kein verwaistes `session_goal` (OpenClaw: `/new` und `/reset` starten frischen Session-Kontext)
 * **Goal-Composer-UI:** Control-UI-Panel „Ziele" mit Laden/Start/Edit/Pause/Resume/Block/Complete/Clear (Enter lädt, 404 zeigt „kein Ziel"), Session-Kachel-Shortcut „Ziel"; Rendering ausschließlich über `textContent` (geprüft von `ControlUiResourceTest`, Spiegel-Test 983-987)
-* **Follow-up-Queue:** `follow_up`-Tabelle, enqueue/list/drain explizit — **keine Auto-Ausführung** beim Start (Deny-by-Default); offene Follow-ups werden beim Drain an den Agenten gesendet, Fehler lassen den Eintrag in der Queue
+* **Follow-up-Queue:** `follow_up`-Tabelle, enqueue/list/drain explizit — **keine Auto-Ausführung** beim Start (Deny-by-Default); offene Follow-ups werden beim Drain an den Agenten gesendet, Fehler lassen den Eintrag in der Queue; jeder Eintrag trägt den Aufrufer-Kontext des Enqueue-Aufrufs (P4-31)
 * **REST-API:** `GET|POST|DELETE /api/v1/sessions/{id}/goal...`, `POST /api/v1/sessions/{id}/follow-ups`, `POST .../follow-ups/drain`
+
+### Rechte-Vererbung für Hintergrundarbeit (P4-31)
+
+Hintergrundarbeit, Cron-Jobs, Follow-ups und abgetrennte Läufe behalten die Rechte, Sandbox-Regeln und Kommunikationsgrenzen des ursprünglichen Aufrufers:
+
+* **Aufrufer-Kontext:** Der `CallerContextFilter` erfasst für jede `/api/*`-Anfrage Akteur, Rolle und Grenzen. Der Akteur kommt aus dem API-Token (`token:<id>`), die Rolle aus dem API-Key oder `jclaw.security.caller.default-role`. Ohne Token gilt die Standardrolle (Standard: `system`, uneingeschränkt wie bisher).
+* **Rollen:** `jclaw.security.caller.roles.<name>.*` begrenzt Werkzeuge (`tools`), Sandbox-Regeln (`shell`, `file-write`) und Kommunikationsgrenzen (`channels`). Eine unbekannte Rolle wirkt fail-closed (keine Werkzeuge, keine Shell, kein Dateischreiben, keine Channels). API-Keys können beim Erstellen (`POST /api/v1/auth/tokens`) optional eine `role` erhalten; bestehende Keys laufen als `system`.
+* **Vererbung:** `background_task`, `cron_job` und `follow_up` speichern den Kontext beim Anlegen in der Spalte `caller_context` (JSON, Migration V4). Die Ausführung setzt genau diesen Snapshot wieder aktiv — auch in Worker-Threads und nach einem Gateway-Neustart. `spawn_agent` gibt denselben Kontext an den Sub-Agenten weiter. Alte Zeilen ohne gespeicherten Kontext laufen als `system`.
+* **Durchsetzung:** Werkzeuge außerhalb der Rechte oder Sandbox werden dem Modell nicht als Schema angeboten und im Tool-Callback zusätzlich abgewiesen (`runCommand`, `writeFile`, `apply_patch`). `ChannelService.send` und `sendMedia` weisen Channels außerhalb der Kommunikationsgrenze ab.
 
 ### Background-Sessions (P4-08)
 
@@ -1008,6 +1025,7 @@ Agent-Tasks asynchron im Hintergrund ausführen (OpenClaw 2026.8.x):
 * **Start ohne Blockieren:** `POST /api/v1/sessions/{id}/background-tasks` liefert sofort `202 Accepted` und führt den Prompt über den Agenten asynchron aus
 * **Persistenz:** `background_task`-Tabelle (H2) überlebt Gateway-Neustarts; verwaiste `RUNNING`-Tasks werden beim Start als `FAILED` markiert
 * **Completion-Benachrichtigung:** Status via `GET /api/v1/background-tasks/{id}` oder SSE-Push `GET /api/v1/background-tasks/{id}/events` (`event: completion` bei terminalem Status)
+* **Rechte-Vererbung (P4-31):** Beim Start wird der Aufrufer-Kontext gespeichert und im Hintergrund-Thread wieder aktiviert (siehe [Rechte-Vererbung für Hintergrundarbeit](#rechte-vererbung-für-hintergrundarbeit-p4-31))
 * **Composer-UI:** Hintergrund-Start aus dem Agent-Panel ohne Seitenwechsel („Im Hintergrund" → `POST /api/v1/sessions/{id}/background-tasks`) und Notification-Badge im Sidebar-Footer, das per SSE (`event: completion`) erscheint und beim Klick zum Agent-Status springt (geprüft von `ControlUiResourceTest`, Spiegel-Test 988-992)
 
 ### Paritäts-Testsuite (P4-05)

@@ -1,13 +1,17 @@
 package biz.brumm.domain.service;
 
+import biz.brumm.config.CallerProperties;
 import biz.brumm.domain.model.ApiKey;
 import biz.brumm.domain.port.out.ApiKeyStore;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.*;
 
@@ -58,6 +62,29 @@ class AuthServiceTest {
         assertThat(rawToken).isNotEmpty();
         verify(apiKeyStore).save(argThat(key ->
                 key.name().equals("my-key") && key.tokenHash() != null));
+    }
+
+    @Test
+    void createApiKeyWithConfiguredRoleStoresRole() {
+        CallerContextService callerContextService = new CallerContextService(new CallerProperties("system",
+                Map.of("restricted", new CallerProperties.Role(List.of("readFile"), false, false, List.of("ch-1")))));
+        AuthService service = new AuthService(apiKeyStore, null, callerContextService);
+        when(apiKeyStore.save(any())).thenReturn(null);
+
+        service.createApiKey("bot", "restricted");
+
+        verify(apiKeyStore).save(argThat(key -> "restricted".equals(key.role())));
+    }
+
+    @Test
+    void createApiKeyRejectsUnknownRole() {
+        CallerContextService callerContextService = new CallerContextService(new CallerProperties("system", Map.of()));
+        AuthService service = new AuthService(apiKeyStore, null, callerContextService);
+
+        assertThatThrownBy(() -> service.createApiKey("bot", "gibt-es-nicht"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("Aufrufer-Rolle");
+        verify(apiKeyStore, never()).save(any());
     }
 
     @Test

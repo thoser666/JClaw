@@ -1,9 +1,13 @@
 package biz.brumm.domain.model;
 
-public record AgentCommand(String prompt, String contextId, RunBudget budget) {
+public record AgentCommand(String prompt, String contextId, RunBudget budget, CallerContext caller) {
 
     public AgentCommand(String prompt, String contextId) {
-        this(prompt, contextId, null);
+        this(prompt, contextId, null, null);
+    }
+
+    public AgentCommand(String prompt, String contextId, RunBudget budget) {
+        this(prompt, contextId, budget, null);
     }
 
     public AgentCommand {

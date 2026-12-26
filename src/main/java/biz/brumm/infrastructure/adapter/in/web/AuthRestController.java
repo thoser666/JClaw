@@ -31,6 +31,7 @@ public class AuthRestController {
                 .map(key -> Map.<String, Object>of(
                         "id", key.id(),
                         "name", key.name(),
+                        "role", key.role(),
                         "createdAt", key.createdAt().toString()))
                 .toList();
         return ResponseEntity.ok(tokens);
@@ -46,13 +47,18 @@ public class AuthRestController {
             return ResponseEntity.badRequest().body(Map.of("error", "Name ist erforderlich."));
         }
 
-        String rawToken = authService.createApiKey(name);
-
-        return ResponseEntity.ok(Map.of(
-                "token", rawToken,
-                "name", name,
-                "message", "Token wurde erstellt. Speichere ihn sicher — er wird nicht erneut angezeigt."
-        ));
+        String role = body.get("role");
+        String rawToken = role == null || role.isBlank()
+                ? authService.createApiKey(name)
+                : authService.createApiKey(name, role);
+        Map<String, String> response = new java.util.LinkedHashMap<>();
+        response.put("token", rawToken);
+        response.put("name", name);
+        if (role != null && !role.isBlank()) {
+            response.put("role", role.trim());
+        }
+        response.put("message", "Token wurde erstellt. Speichere ihn sicher — er wird nicht erneut angezeigt.");
+        return ResponseEntity.ok(response);
     }
 
     /**

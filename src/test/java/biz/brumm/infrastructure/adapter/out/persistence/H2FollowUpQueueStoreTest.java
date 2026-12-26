@@ -1,5 +1,6 @@
 package biz.brumm.infrastructure.adapter.out.persistence;
 
+import biz.brumm.domain.model.CallerContext;
 import biz.brumm.domain.model.FollowUp;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -9,6 +10,7 @@ import org.springframework.transaction.annotation.Transactional;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -40,6 +42,20 @@ class H2FollowUpQueueStoreTest {
 
         assertThat(delivered.deliveredAt()).isNotNull();
         assertThat(store.findPendingBySessionId("s1")).isEmpty();
+    }
+
+    @Test
+    void enqueueAndFindPreservesCallerContext() {
+        Instant now = Instant.now();
+        CallerContext caller = new CallerContext("token:k1", Set.of("readFile"), false, false, Set.of("ch-1"));
+        store.enqueue(new FollowUp("f-caller", "s1", "Fasse zusammen", now, null, caller));
+
+        FollowUp found = store.findPendingBySessionId("s1").stream()
+                .filter(followUp -> followUp.id().equals("f-caller"))
+                .findFirst()
+                .orElseThrow();
+
+        assertThat(found.caller()).isEqualTo(caller);
     }
 
     @Test

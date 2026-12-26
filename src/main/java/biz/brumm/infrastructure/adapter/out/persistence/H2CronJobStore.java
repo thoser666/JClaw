@@ -26,8 +26,8 @@ public class H2CronJobStore implements CronJobStore {
     @Override
     public Optional<CronJob> findById(String id) {
         List<CronJob> results = jdbc.query(
-                "SELECT id, name, cron_expression, prompt, context_id, enabled, last_run_at, next_run_at, created_at " +
-                        "FROM cron_job WHERE id = ?",
+                "SELECT id, name, cron_expression, prompt, context_id, enabled, last_run_at, next_run_at, created_at, " +
+                        "caller_context FROM cron_job WHERE id = ?",
                 cronJobRowMapper(), id);
         return results.stream().findFirst();
     }
@@ -35,16 +35,16 @@ public class H2CronJobStore implements CronJobStore {
     @Override
     public List<CronJob> findAll() {
         return jdbc.query(
-                "SELECT id, name, cron_expression, prompt, context_id, enabled, last_run_at, next_run_at, created_at " +
-                        "FROM cron_job ORDER BY created_at",
+                "SELECT id, name, cron_expression, prompt, context_id, enabled, last_run_at, next_run_at, created_at, " +
+                        "caller_context FROM cron_job ORDER BY created_at",
                 cronJobRowMapper());
     }
 
     @Override
     public List<CronJob> findEnabled() {
         return jdbc.query(
-                "SELECT id, name, cron_expression, prompt, context_id, enabled, last_run_at, next_run_at, created_at " +
-                        "FROM cron_job WHERE enabled = TRUE ORDER BY next_run_at",
+                "SELECT id, name, cron_expression, prompt, context_id, enabled, last_run_at, next_run_at, created_at, " +
+                        "caller_context FROM cron_job WHERE enabled = TRUE ORDER BY next_run_at",
                 cronJobRowMapper());
     }
 
@@ -52,19 +52,19 @@ public class H2CronJobStore implements CronJobStore {
     public CronJob save(CronJob cronJob) {
         int updated = jdbc.update(
                 "UPDATE cron_job SET name = ?, cron_expression = ?, prompt = ?, context_id = ?, enabled = ?, " +
-                        "last_run_at = ?, next_run_at = ? WHERE id = ?",
+                        "last_run_at = ?, next_run_at = ?, caller_context = ? WHERE id = ?",
                 cronJob.name(), cronJob.cronExpression(), cronJob.prompt(), cronJob.contextId(),
                 cronJob.enabled(),
                 toTimestamp(cronJob.lastRunAt()), toTimestamp(cronJob.nextRunAt()),
-                cronJob.id());
+                CallerContextCodec.encode(cronJob.caller()), cronJob.id());
         if (updated == 0) {
             jdbc.update(
-                    "INSERT INTO cron_job (id, name, cron_expression, prompt, context_id, enabled, last_run_at, next_run_at, created_at) " +
-                            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    "INSERT INTO cron_job (id, name, cron_expression, prompt, context_id, enabled, last_run_at, " +
+                            "next_run_at, created_at, caller_context) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     cronJob.id(), cronJob.name(), cronJob.cronExpression(), cronJob.prompt(),
                     cronJob.contextId(), cronJob.enabled(),
                     toTimestamp(cronJob.lastRunAt()), toTimestamp(cronJob.nextRunAt()),
-                    toTimestamp(cronJob.createdAt()));
+                    toTimestamp(cronJob.createdAt()), CallerContextCodec.encode(cronJob.caller()));
             log.info("Neuen CronJob erstellt: '{}' (id={}).", cronJob.name(), cronJob.id());
         } else {
             log.info("CronJob '{}' aktualisiert.", cronJob.name());
@@ -90,7 +90,8 @@ public class H2CronJobStore implements CronJobStore {
                 rs.getBoolean("enabled"),
                 toInstant(rs.getTimestamp("last_run_at")),
                 toInstant(rs.getTimestamp("next_run_at")),
-                toInstant(rs.getTimestamp("created_at")));
+                toInstant(rs.getTimestamp("created_at")),
+                CallerContextCodec.decode(rs.getString("caller_context")));
     }
 
     private static java.sql.Timestamp toTimestamp(Instant instant) {

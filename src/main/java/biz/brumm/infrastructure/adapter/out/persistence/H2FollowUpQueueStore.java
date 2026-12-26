@@ -17,7 +17,7 @@ import java.util.Optional;
 @Repository
 public class H2FollowUpQueueStore implements FollowUpQueueStore {
 
-    private static final String SELECT_COLUMNS = "id, session_id, prompt, created_at, delivered_at";
+    private static final String SELECT_COLUMNS = "id, session_id, prompt, created_at, delivered_at, caller_context";
 
     private final JdbcTemplate jdbc;
 
@@ -28,9 +28,11 @@ public class H2FollowUpQueueStore implements FollowUpQueueStore {
     @Override
     public FollowUp enqueue(FollowUp followUp) {
         jdbc.update(
-                "INSERT INTO follow_up (id, session_id, prompt, created_at, delivered_at) VALUES (?, ?, ?, ?, ?)",
+                "INSERT INTO follow_up (id, session_id, prompt, created_at, delivered_at, caller_context) " +
+                        "VALUES (?, ?, ?, ?, ?, ?)",
                 followUp.id(), followUp.sessionId(), followUp.prompt(),
-                toTimestamp(followUp.createdAt()), toTimestamp(followUp.deliveredAt()));
+                toTimestamp(followUp.createdAt()), toTimestamp(followUp.deliveredAt()),
+                CallerContextCodec.encode(followUp.caller()));
         return followUp;
     }
 
@@ -67,7 +69,8 @@ public class H2FollowUpQueueStore implements FollowUpQueueStore {
                 rs.getString("session_id"),
                 rs.getString("prompt"),
                 toInstant(rs.getTimestamp("created_at")),
-                toInstant(rs.getTimestamp("delivered_at")));
+                toInstant(rs.getTimestamp("delivered_at")),
+                CallerContextCodec.decode(rs.getString("caller_context")));
     }
 
     private static java.sql.Timestamp toTimestamp(Instant instant) {

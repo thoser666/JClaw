@@ -19,7 +19,7 @@ import java.util.Optional;
 public class H2BackgroundTaskStore implements BackgroundTaskStore {
 
     private static final String SELECT_COLUMNS =
-            "id, session_id, prompt, status, result, error_message, created_at, started_at, completed_at";
+            "id, session_id, prompt, status, result, error_message, created_at, started_at, completed_at, caller_context";
 
     private final JdbcTemplate jdbc;
 
@@ -36,10 +36,11 @@ public class H2BackgroundTaskStore implements BackgroundTaskStore {
                 toTimestamp(task.startedAt()), toTimestamp(task.completedAt()), task.id());
         if (updated == 0) {
             jdbc.update(
-                    "INSERT INTO background_task (id, session_id, prompt, status, result, error_message, created_at, started_at, completed_at) " +
-                            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    "INSERT INTO background_task (id, session_id, prompt, status, result, error_message, created_at, " +
+                            "started_at, completed_at, caller_context) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     task.id(), task.sessionId(), task.prompt(), task.status().name(), task.result(), task.error(),
-                    toTimestamp(task.createdAt()), toTimestamp(task.startedAt()), toTimestamp(task.completedAt()));
+                    toTimestamp(task.createdAt()), toTimestamp(task.startedAt()), toTimestamp(task.completedAt()),
+                    CallerContextCodec.encode(task.caller()));
         }
         return task;
     }
@@ -77,7 +78,8 @@ public class H2BackgroundTaskStore implements BackgroundTaskStore {
                 rs.getString("error_message"),
                 toInstant(rs.getTimestamp("created_at")),
                 toInstant(rs.getTimestamp("started_at")),
-                toInstant(rs.getTimestamp("completed_at")));
+                toInstant(rs.getTimestamp("completed_at")),
+                CallerContextCodec.decode(rs.getString("caller_context")));
     }
 
     private static java.sql.Timestamp toTimestamp(Instant instant) {

@@ -26,7 +26,7 @@ public class H2ApiKeyStore implements ApiKeyStore {
     @Override
     public Optional<ApiKey> findByTokenHash(String tokenHash) {
         List<ApiKey> results = jdbc.query(
-                "SELECT id, name, token_hash, created_at FROM api_key WHERE token_hash = ?",
+                "SELECT id, name, token_hash, created_at, role FROM api_key WHERE token_hash = ?",
                 apiKeyRowMapper(), tokenHash);
         return results.stream().findFirst();
     }
@@ -34,20 +34,20 @@ public class H2ApiKeyStore implements ApiKeyStore {
     @Override
     public List<ApiKey> findAll() {
         return jdbc.query(
-                "SELECT id, name, token_hash, created_at FROM api_key ORDER BY created_at DESC",
+                "SELECT id, name, token_hash, created_at, role FROM api_key ORDER BY created_at DESC",
                 apiKeyRowMapper());
     }
 
     @Override
     public ApiKey save(ApiKey apiKey) {
         int updated = jdbc.update(
-                "UPDATE api_key SET name = ? WHERE id = ?",
-                apiKey.name(), apiKey.id());
+                "UPDATE api_key SET name = ?, role = ? WHERE id = ?",
+                apiKey.name(), apiKey.role(), apiKey.id());
         if (updated == 0) {
             jdbc.update(
-                    "INSERT INTO api_key (id, name, token_hash, created_at) VALUES (?, ?, ?, ?)",
+                    "INSERT INTO api_key (id, name, token_hash, created_at, role) VALUES (?, ?, ?, ?, ?)",
                     apiKey.id(), apiKey.name(), apiKey.tokenHash(),
-                    toTimestamp(apiKey.createdAt()));
+                    toTimestamp(apiKey.createdAt()), apiKey.role());
             log.info("Neuer API-Key erstellt: '{}' (ID: {}).", apiKey.name(), apiKey.id());
         }
         return apiKey;
@@ -66,7 +66,8 @@ public class H2ApiKeyStore implements ApiKeyStore {
                 rs.getString("id"),
                 rs.getString("name"),
                 rs.getString("token_hash"),
-                rs.getTimestamp("created_at").toInstant());
+                rs.getTimestamp("created_at").toInstant(),
+                rs.getString("role"));
     }
 
     private static java.sql.Timestamp toTimestamp(Instant instant) {

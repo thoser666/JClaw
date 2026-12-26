@@ -6,12 +6,14 @@ import biz.brumm.domain.model.AgentCommand;
 import biz.brumm.domain.model.AgentResponse;
 import biz.brumm.domain.model.AuditEventTypes;
 import biz.brumm.domain.model.AuditOutcome;
+import biz.brumm.domain.model.CallerContext;
 import biz.brumm.domain.model.TokenUsage;
 import biz.brumm.domain.model.ToolInvocation;
 import biz.brumm.domain.port.out.AgentTool;
 import biz.brumm.domain.port.out.ToolPolicy;
 import biz.brumm.domain.service.AgentLoopLimitExceededException;
 import biz.brumm.domain.service.AuditService;
+import biz.brumm.domain.service.CallerContextHolder;
 import biz.brumm.domain.service.CompactionService;
 import biz.brumm.domain.service.CredentialLeakGuard;
 import biz.brumm.domain.service.MemoryVaultService;
@@ -51,6 +53,7 @@ import org.springframework.beans.factory.ObjectProvider;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -308,6 +311,24 @@ class OllamaAiAdapterTest {
         assertThat(response.toolInvocations()).isEmpty();
         verify(chatModel, times(1)).call(any(Prompt.class));
         verify(toolCallingManager, times(0)).executeToolCalls(any(), any());
+    }
+
+    @Test
+    void callerContextLimitsToolsOfferedToModel() {
+        when(chatModel.call(any(Prompt.class))).thenReturn(finalResponse("Hallo!"));
+        OllamaAiAdapter adapter = adapter(List.of(new CalculatorTool(), new DateTimeTool()));
+        CallerContext restricted = new CallerContext("token:k1", Set.of("calculate"), true, true, null);
+
+        try (var _ = CallerContextHolder.activate(restricted)) {
+            adapter.execute(new AgentCommand("Hallo", null), "System", 5);
+        }
+
+        ArgumentCaptor<Prompt> captor = ArgumentCaptor.forClass(Prompt.class);
+        verify(chatModel).call(captor.capture());
+        ToolCallingChatOptions options = (ToolCallingChatOptions) captor.getValue().getOptions();
+        assertThat(options.getToolCallbacks())
+                .extracting(callback -> callback.getToolDefinition().name())
+                .containsExactly("calculate");
     }
 
     @Test

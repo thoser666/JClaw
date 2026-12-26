@@ -1,5 +1,6 @@
 package biz.brumm.domain.service;
 
+import biz.brumm.domain.model.CallerContext;
 import biz.brumm.domain.model.FollowUp;
 import biz.brumm.domain.port.out.FollowUpQueueStore;
 import org.slf4j.Logger;
@@ -34,7 +35,8 @@ public class FollowUpQueueService {
     public FollowUp enqueue(String sessionId, String prompt) {
         requireNonBlank(sessionId, "Session-ID darf nicht leer sein.");
         requireNonBlank(prompt, "Prompt darf nicht leer sein.");
-        return store.enqueue(new FollowUp(UUID.randomUUID().toString(), sessionId, prompt, Instant.now(), null));
+        return store.enqueue(new FollowUp(UUID.randomUUID().toString(), sessionId, prompt, Instant.now(), null,
+                CallerContextHolder.currentOrDefault()));
     }
 
     public List<FollowUp> pending(String sessionId) {
@@ -56,7 +58,8 @@ public class FollowUpQueueService {
         List<FollowUp> delivered = new ArrayList<>();
         Instant now = Instant.now();
         for (FollowUp followUp : pending) {
-            try {
+            CallerContext caller = followUp.caller() == null ? CallerContext.system() : followUp.caller();
+            try (var _ = CallerContextHolder.activate(caller)) {
                 executor.execute(sessionId, followUp.prompt());
                 delivered.add(store.markDelivered(followUp.id(), now));
             } catch (RuntimeException ex) {

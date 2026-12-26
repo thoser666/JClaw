@@ -1,11 +1,14 @@
 package biz.brumm.domain.service;
 
+import biz.brumm.domain.model.CallerContext;
 import biz.brumm.domain.model.FollowUp;
 import biz.brumm.domain.port.out.FollowUpQueueStore;
 import org.junit.jupiter.api.Test;
 
 import java.time.Instant;
 import java.util.List;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -91,6 +94,29 @@ class FollowUpQueueServiceTest {
 
         verify(store, never()).markDelivered(eq("f1"), any(Instant.class));
         assertThat(delivered).extracting(FollowUp::id).containsExactly("f2");
+    }
+
+    @Test
+    void enqueueCapturesCallerAndDrainRestoresIt() {
+        CallerContext restricted = new CallerContext("token:k1", Set.of("readFile"), false, false, Set.of("ch-1"));
+        when(store.enqueue(any(FollowUp.class))).thenAnswer(invocation -> invocation.getArgument(0));
+        FollowUp enqueued;
+        try (var _ = CallerContextHolder.activate(restricted)) {
+            enqueued = service.enqueue("s1", "Fasse zusammen");
+        }
+        assertThat(enqueued.caller()).isEqualTo(restricted);
+
+        AtomicReference<CallerContext> activeDuringDrain = new AtomicReference<>();
+        FollowUpQueueService draining = new FollowUpQueueService(store,
+                (sessionId, prompt) -> activeDuringDrain.set(CallerContextHolder.current()));
+        when(store.findPendingBySessionId("s1")).thenReturn(List.of(enqueued));
+        when(store.markDelivered(eq(enqueued.id()), any(Instant.class)))
+                .thenReturn(enqueued.withDelivered(Instant.now()));
+
+        draining.drain("s1");
+
+        assertThat(activeDuringDrain.get()).isEqualTo(restricted);
+        assertThat(CallerContextHolder.current()).isNull();
     }
 
     @Test
