@@ -69,6 +69,11 @@ public class ModelCallRetry {
         if (e instanceof RunBudgetExceededException) {
             return false;
         }
+        // Eine erschoepfte Quota aendert sich durch Wiederholen nicht; der Adapter wechselt
+        // stattdessen auf ein Fallback-Modell (P4-32).
+        if (ModelQuotaDetector.isQuotaFailure(e)) {
+            return false;
+        }
         if (e instanceof ModelCallException modelCallException) {
             return modelCallException.retryable();
         }

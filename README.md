@@ -105,6 +105,7 @@ Das Projekt folgt der hexagonalen Struktur unter dem Package-Stamm `biz.brumm`:
 * **Tool-Policies (P1-08):** Über `jclaw.agent.tools.allow` / `.deny` lassen sich Werkzeuge freischalten oder sperren (Deny-by-Default; Deny schlägt Allow). Gesperrte Werkzeuge werden dem LLM gar nicht erst als Schema angeboten — analog zu OpenClaws `tools.allow`. Ruft das Modell ein gesperrtes oder unbekanntes Werkzeug trotzdem auf, wird der Aufruf abgewiesen: das Modell bekommt eine Fehlermeldung als Tool-Ergebnis und beendet den Lauf normal, statt dass der ganze Lauf abbricht.
 * **Spawn-Agent (P1-07):** Sub-Agenten bearbeiten eine Aufgabe eigenständig mit denselben Werkzeugen; die Rekursionstiefe ist konfigurierbar begrenzt (Deny-by-Default).
 * **Rechte-Vererbung (P4-31):** Hintergrundarbeit, Cron-Jobs, Follow-ups und Sub-Agenten erben Rechte, Sandbox-Regeln und Kommunikationsgrenzen des ursprünglichen Aufrufers (siehe [Rechte-Vererbung für Hintergrundarbeit](#rechte-vererbung-für-hintergrundarbeit-p4-31)).
+* **Provider-Fallback (P4-32):** Bei erschoepfter Quota wechselt der Lauf auf ein kompatibles Modell aus `jclaw.ai.fallback.models` und verwendet bereits aufgezeichnete Tool-Ergebnisse weiter, ohne abgeschlossene Tool-Aufrufe zu wiederholen (siehe [Provider-Fallback](#provider-fallback-p4-32)).
 * **Fehlerbehandlung:** Ein globaler `@RestControllerAdvice` beantwortet ungültige Anfragen (z. B. leeren Prompt) mit HTTP 400 und einer Fehlermeldung.
 
 ### Gedächtnis
@@ -220,6 +221,7 @@ Die JSON5-Datei wird beim Start automatisch geladen und überschreibt Werte aus 
 | `jclaw.run-history.max-bytes` | `10485760` (10 MiB) | Speicherbudget fuer gespeicherte Run-Trajektorien in Bytes; `0` = unbegrenzt. Ueber dem Budget werden aelteste abgeschlossene Trajektorien archiviert und entfernt (P4-27) |
 | `jclaw.run-history.retention-days` | `30` | Aufbewahrung abgeschlossener Trajektorien in Tagen; `0` = unbegrenzt. Abgelaufene Trajektorien werden vorher archiviert (P4-27) |
 | `jclaw.run-history.archive-dir` | `./run-history-archive` | Zielverzeichnis fuer das JSON-Archiv (eine Datei je Lauf) |
+| `jclaw.ai.fallback.models` | `-` (leer) | Kompatible Fallback-Modelle fuer den aktiven Provider bei Quota-Ende (P4-32; leer = kein Fallback, Deny-by-Default) |
 
 ## Observability (Issue #52)
 
@@ -969,9 +971,22 @@ Antwortet der Provider kurz nicht — Neustart, Timeout oder 5xx —, wiederholt
 | `jclaw.ai.retry.max-attempts` | `3` | Versuche insgesamt, mindestens 1 |
 | `jclaw.ai.retry.backoff` | `500ms` | Pause vor dem zweiten Versuch; sie verdoppelt sich je Versuch (500 ms, 1000 ms, ...) |
 
-* **Wiederholt werden:** Netzwerkfehler, Timeouts, HTTP 429 und 5xx.
-* **Nicht wiederholt werden:** 4xx (falscher Schluessel, ungueltige Anfrage), ungueltige Argumente und eine Unterbrechung des Threads.
+* **Wiederholt werden:** Netzwerkfehler, Timeouts, HTTP 429 (Rate-Limit ohne Quota-Hinweis) und 5xx.
+* **Nicht wiederholt werden:** 4xx (falscher Schluessel, ungueltige Anfrage), ungueltige Argumente, eine Unterbrechung des Threads und erschoepfte Quota (dafuer greift der Provider-Fallback).
 * **Umfang:** Chat-Aufrufe und Compaction. Werkzeuge werden nicht wiederholt, weil sie Nebenwirkungen haben koennen.
+
+### Provider-Fallback (P4-32)
+
+Meldet der Modell-Provider eine erschoepfte Quota, wechselt der laufende Agent-Lauf auf ein kompatibles Modell, statt denselben Aufruf zu wiederholen:
+
+| Property | Standard | Bedeutung |
+|---|---|---|
+| `jclaw.ai.fallback.models` | `-` (leer) | Kompatible Fallback-Modelle in Reihenfolge; leer = kein Fallback (Deny-by-Default) |
+
+* **Geltungsbereich:** Die Liste gilt fuer den aktiven Provider: bei `jclaw.ai.provider=ollama` sind es Ollama-Modellnamen, bei `jclaw.ai.provider=openai` Modellnamen desselben OpenAI-kompatiblen Endpunkts.
+* **Quota-Erkennung:** HTTP 402 sowie HTTP 429/403 mit Quota-, Billing- oder Credit-Hinweis (z. B. `insufficient_quota`). Ein reines Rate-Limit ohne Quota-Hinweis wird weiterhin wiederholt.
+* **Tool-Ergebnisse:** Der Gespraechsverlauf mit allen bereits aufgezeichneten Tool-Aufrufen und -Ergebnissen bleibt erhalten. Das Fallback-Modell setzt an derselben Stelle fort; abgeschlossene Tool-Aufrufe werden nicht erneut ausgefuehrt.
+* **Rest des Laufs:** Nach einem Wechsel bleibt das Fallback-Modell fuer die weiteren Iterationen aktiv. Bei erneuter Quota wird das naechste Modell der Liste verwendet.
 
 ### Compaction (P1-10)
 

@@ -1,5 +1,6 @@
 package biz.brumm.infrastructure.adapter.out.ai;
 
+import biz.brumm.config.AiFallbackProperties;
 import biz.brumm.config.GuardrailProperties;
 import biz.brumm.config.PromptInjectionProperties;
 import biz.brumm.domain.model.AgentCommand;
@@ -110,6 +111,39 @@ class OllamaAiAdapterTest {
     }
 
     @Test
+    void switchesToFallbackModelOnQuotaAndReusesRecordedToolResult() {
+        when(chatModel.call(any(Prompt.class)))
+                .thenReturn(new ChatResponse(List.of(new Generation(toolCallMessage()))))
+                .thenThrow(new ModelCallException("HTTP 429: insufficient_quota", true))
+                .thenReturn(finalResponse("Es ist 10:00 Uhr."));
+        when(toolCallingManager.executeToolCalls(any(Prompt.class), any(ChatResponse.class)))
+                .thenReturn(executionResultWithToolResult("2026-08-06T10:00:00+02:00"));
+        OllamaAiAdapter adapter = adapterWithFallback(List.of(new DateTimeTool()), newMemory(), withRetry(),
+                new AiFallbackProperties(List.of("qwen3:fallback")));
+
+        AgentResponse response = adapter.execute(new AgentCommand("Wie spaet?", null), "System", 5);
+
+        assertThat(response.content()).isEqualTo("Es ist 10:00 Uhr.");
+        assertThat(response.iterations()).isEqualTo(2);
+        assertThat(response.toolInvocations()).singleElement().satisfies(invocation ->
+                assertThat(invocation.result()).isEqualTo("2026-08-06T10:00:00+02:00"));
+        verify(toolCallingManager, times(1)).executeToolCalls(any(Prompt.class), any(ChatResponse.class));
+        ArgumentCaptor<Prompt> captor = ArgumentCaptor.forClass(Prompt.class);
+        verify(chatModel, times(3)).call(captor.capture());
+        List<Prompt> prompts = captor.getAllValues();
+        assertThat(prompts.get(0).getOptions().getModel()).isEqualTo("qwen3:8b");
+        assertThat(prompts.get(1).getOptions().getModel()).isEqualTo("qwen3:8b");
+        assertThat(prompts.get(2).getOptions().getModel()).isEqualTo("qwen3:fallback");
+        ToolResponseMessage toolMessage = prompts.get(2).getInstructions().stream()
+                .filter(ToolResponseMessage.class::isInstance)
+                .map(ToolResponseMessage.class::cast)
+                .findFirst()
+                .orElseThrow();
+        assertThat(toolMessage.getResponses()).singleElement().satisfies(toolResponse ->
+                assertThat(toolResponse.responseData()).isEqualTo("2026-08-06T10:00:00+02:00"));
+    }
+
+    @Test
     void givesUpAfterTheConfiguredAttemptsAndRethrowsTheLastError() {
         when(chatModel.call(any(Prompt.class))).thenThrow(new RuntimeException("Connection refused"));
         OllamaAiAdapter adapter = adapter(List.of(), newMemory(), name -> true, withRetry());
@@ -165,6 +199,21 @@ class OllamaAiAdapterTest {
         return new OllamaAiAdapter(chatModel, toolCallingManager, tools, mcpToolRegistryProvider, memory, policy,
                 hookProvider, compactionProvider, memoryVaultServiceProvider, nodeSidecarPluginRuntimeProvider,
                 noRetry(), guard);
+    }
+
+    private OllamaAiAdapter adapterWithFallback(List<AgentTool> tools, ChatMemory memory, ModelCallRetry retry,
+                                                AiFallbackProperties fallback) {
+        when(chatModel.getOptions()).thenReturn(OllamaChatOptions.builder().model("qwen3:8b").build());
+        @SuppressWarnings("unchecked")
+        ObjectProvider<biz.brumm.domain.port.out.HookCallback> hookProvider = mock(ObjectProvider.class);
+        when(hookProvider.getIfAvailable()).thenReturn(null);
+        @SuppressWarnings("unchecked")
+        ObjectProvider<CompactionService> compactionProvider = mock(ObjectProvider.class);
+        when(compactionProvider.getIfAvailable()).thenReturn(null);
+        when(memoryVaultServiceProvider.getIfAvailable()).thenReturn(null);
+        return new OllamaAiAdapter(chatModel, toolCallingManager, tools, mcpToolRegistryProvider, memory, name -> true,
+                hookProvider, compactionProvider, memoryVaultServiceProvider, nodeSidecarPluginRuntimeProvider,
+                retry, null, fallback);
     }
 
     private OllamaAiAdapter adapterWithAudit(List<AgentTool> tools, ToolPolicy policy, AuditService audit) {
