@@ -22,6 +22,7 @@ import biz.brumm.domain.service.CompactionService;
 import biz.brumm.domain.service.MemoryVaultService;
 import biz.brumm.domain.service.PromptInjectionGuard;
 import biz.brumm.domain.service.RunBudgetContext;
+import biz.brumm.config.AiFallbackProperties;
 import biz.brumm.config.RunBudgetProperties;
 import biz.brumm.infrastructure.adapter.out.plugin.NodeSidecarPluginRuntime;
 import biz.brumm.infrastructure.mcp.McpToolRegistry;
@@ -84,6 +85,7 @@ public class OllamaAiAdapter implements AiProviderPort {
     private final AuditService auditService;
     private final RunBudgetProperties runBudgetProperties;
     private final TelemetryPort telemetry;
+    private final AiFallbackProperties aiFallbackProperties;
     /** Letzte gemessene Prompt-Größe je Konversation: die echte Token-Last für die Compaction. */
     private final Map<String, Integer> measuredPromptSizes = new ConcurrentHashMap<>();
 
@@ -96,7 +98,7 @@ public class OllamaAiAdapter implements AiProviderPort {
                            ModelCallRetry modelCallRetry) {
         this(chatModel, toolCallingManager, tools, mcpToolRegistry, chatMemory, toolPolicy,
                 hookCallbackProvider, compactionServiceProvider, memoryVaultServiceProvider,
-                nodeSidecarPluginRuntimeProvider, modelCallRetry, null, null);
+                nodeSidecarPluginRuntimeProvider, modelCallRetry, null, (AuditService) null);
     }
 
     public OllamaAiAdapter(ChatModel chatModel, ToolCallingManager toolCallingManager, List<AgentTool> tools,
@@ -108,7 +110,7 @@ public class OllamaAiAdapter implements AiProviderPort {
                            ModelCallRetry modelCallRetry, PromptInjectionGuard promptInjectionGuard) {
         this(chatModel, toolCallingManager, tools, mcpToolRegistry, chatMemory, toolPolicy,
                 hookCallbackProvider, compactionServiceProvider, memoryVaultServiceProvider,
-                nodeSidecarPluginRuntimeProvider, modelCallRetry, promptInjectionGuard, null);
+                nodeSidecarPluginRuntimeProvider, modelCallRetry, promptInjectionGuard, (AuditService) null);
     }
 
     @SuppressWarnings({"deprecation", "java:S1874"})
@@ -134,11 +136,42 @@ public class OllamaAiAdapter implements AiProviderPort {
                            ObjectProvider<MemoryVaultService> memoryVaultServiceProvider,
                            ObjectProvider<NodeSidecarPluginRuntime> nodeSidecarPluginRuntimeProvider,
                            ModelCallRetry modelCallRetry, PromptInjectionGuard promptInjectionGuard,
+                           AiFallbackProperties aiFallbackProperties) {
+        this(chatModel, toolCallingManager, tools, mcpToolRegistry, chatMemory, toolPolicy,
+                hookCallbackProvider, compactionServiceProvider, memoryVaultServiceProvider,
+                nodeSidecarPluginRuntimeProvider, modelCallRetry, promptInjectionGuard, null,
+                RunBudgetProperties.defaults(), TelemetryPort.noop(), aiFallbackProperties);
+    }
+
+    @SuppressWarnings({"deprecation", "java:S1874"})
+    public OllamaAiAdapter(ChatModel chatModel, ToolCallingManager toolCallingManager, List<AgentTool> tools,
+                           ObjectProvider<McpToolRegistry> mcpToolRegistry, ChatMemory chatMemory,
+                           ToolPolicy toolPolicy, ObjectProvider<HookCallback> hookCallbackProvider,
+                           ObjectProvider<CompactionService> compactionServiceProvider,
+                           ObjectProvider<MemoryVaultService> memoryVaultServiceProvider,
+                           ObjectProvider<NodeSidecarPluginRuntime> nodeSidecarPluginRuntimeProvider,
+                           ModelCallRetry modelCallRetry, PromptInjectionGuard promptInjectionGuard,
                            AuditService auditService, RunBudgetProperties runBudgetProperties) {
         this(chatModel, toolCallingManager, tools, mcpToolRegistry, chatMemory, toolPolicy,
                 hookCallbackProvider, compactionServiceProvider, memoryVaultServiceProvider,
                 nodeSidecarPluginRuntimeProvider, modelCallRetry, promptInjectionGuard, auditService,
-                runBudgetProperties, TelemetryPort.noop());
+                runBudgetProperties, TelemetryPort.noop(), AiFallbackProperties.defaults());
+    }
+
+    @SuppressWarnings({"deprecation", "java:S1874"})
+    public OllamaAiAdapter(ChatModel chatModel, ToolCallingManager toolCallingManager, List<AgentTool> tools,
+                           ObjectProvider<McpToolRegistry> mcpToolRegistry, ChatMemory chatMemory,
+                           ToolPolicy toolPolicy, ObjectProvider<HookCallback> hookCallbackProvider,
+                           ObjectProvider<CompactionService> compactionServiceProvider,
+                           ObjectProvider<MemoryVaultService> memoryVaultServiceProvider,
+                           ObjectProvider<NodeSidecarPluginRuntime> nodeSidecarPluginRuntimeProvider,
+                           ModelCallRetry modelCallRetry, PromptInjectionGuard promptInjectionGuard,
+                           AuditService auditService, RunBudgetProperties runBudgetProperties,
+                           TelemetryPort telemetry) {
+        this(chatModel, toolCallingManager, tools, mcpToolRegistry, chatMemory, toolPolicy,
+                hookCallbackProvider, compactionServiceProvider, memoryVaultServiceProvider,
+                nodeSidecarPluginRuntimeProvider, modelCallRetry, promptInjectionGuard, auditService,
+                runBudgetProperties, telemetry, AiFallbackProperties.defaults());
     }
 
     @org.springframework.beans.factory.annotation.Autowired
@@ -151,7 +184,7 @@ public class OllamaAiAdapter implements AiProviderPort {
                            ObjectProvider<NodeSidecarPluginRuntime> nodeSidecarPluginRuntimeProvider,
                            ModelCallRetry modelCallRetry, PromptInjectionGuard promptInjectionGuard,
                            AuditService auditService, RunBudgetProperties runBudgetProperties,
-                           TelemetryPort telemetry) {
+                           TelemetryPort telemetry, AiFallbackProperties aiFallbackProperties) {
         this.chatModel = chatModel;
         this.toolCallingManager = toolCallingManager;
         this.chatMemory = chatMemory;
@@ -165,6 +198,8 @@ public class OllamaAiAdapter implements AiProviderPort {
         this.runBudgetProperties = runBudgetProperties == null
                 ? RunBudgetProperties.defaults() : runBudgetProperties;
         this.telemetry = telemetry == null ? TelemetryPort.noop() : telemetry;
+        this.aiFallbackProperties = aiFallbackProperties == null
+                ? AiFallbackProperties.defaults() : aiFallbackProperties;
         List<ToolCallback> callbacks = new ArrayList<>(List.of(ToolCallbacks.from(tools.toArray())));
         McpToolRegistry mcpRegistry = mcpToolRegistry.getIfAvailable();
         if (mcpRegistry != null) {
@@ -265,24 +300,20 @@ public class OllamaAiAdapter implements AiProviderPort {
                 .map(callback -> callback.getToolDefinition().name())
                 .collect(Collectors.toUnmodifiableSet());
 
-        ChatOptions defaultOptions = chatModel.getOptions();
-        ToolCallingChatOptions.Builder<?> builder = defaultOptions instanceof ToolCallingChatOptions toolCallingOptions
-                ? toolCallingOptions.mutate()
-                : ToolCallingChatOptions.builder().model(defaultOptions.getModel());
-        ChatOptions options = builder.toolCallbacks(runToolCallbacks).build();
+        ModelFallbackChain route = ModelFallbackChain.create(
+                chatModel.getOptions().getModel(), aiFallbackProperties);
 
         List<ToolInvocation> toolInvocations = new ArrayList<>();
-        Prompt prompt = new Prompt(messages, options);
+        Prompt prompt = new Prompt(messages, buildChatOptions(route.current(), runToolCallbacks));
         int iterations = 0;
         TokenUsage usage = TokenUsage.NONE;
         int lastPromptTokens = 0;
 
         for (; iterations < maxIterations; iterations++) {
-            budget.beforeModelCall();
-            Prompt currentPrompt = prompt;
-            ChatResponse response = ModelCallTelemetry.call(telemetry, "ollama",
-                    () -> modelCallRetry.call("Ollama-Chat", () -> chatModel.call(currentPrompt)),
-                    OllamaAiAdapter::usageOf);
+            ChatAttempt attempt = callOllamaWithFallback(
+                    prompt, runToolCallbacks, route, budget, toolInvocations.size());
+            ChatResponse response = attempt.response();
+            prompt = attempt.prompt();
             TokenUsage callUsage = usageOf(response);
             usage = usage.plus(callUsage);
             budget.afterModelCall(callUsage.totalTokens());
@@ -373,7 +404,7 @@ public class OllamaAiAdapter implements AiProviderPort {
                 }
             }
 
-            prompt = new Prompt(nextInstructions, options);
+            prompt = new Prompt(nextInstructions, prompt.getOptions());
         }
 
         log.warn("Agent hat nach {} Iteration(en) keine finale Antwort geliefert.", maxIterations);
@@ -382,6 +413,44 @@ public class OllamaAiAdapter implements AiProviderPort {
             callerScope.close();
             scope.close();
         }
+    }
+
+    private ChatAttempt callOllamaWithFallback(Prompt basePrompt, List<ToolCallback> runToolCallbacks,
+                                               ModelFallbackChain route, RunBudget budget,
+                                               int recordedToolResults) {
+        while (true) {
+            Prompt attemptPrompt = new Prompt(basePrompt.getInstructions(),
+                    buildChatOptions(route.current(), runToolCallbacks));
+            budget.beforeModelCall();
+            try {
+                ChatResponse response = ModelCallTelemetry.call(telemetry, "ollama",
+                        () -> modelCallRetry.call("Ollama-Chat", () -> chatModel.call(attemptPrompt)),
+                        OllamaAiAdapter::usageOf);
+                return new ChatAttempt(response, attemptPrompt);
+            } catch (RuntimeException e) {
+                if (!ModelQuotaDetector.isQuotaFailure(e) || !route.hasNext()) {
+                    throw e;
+                }
+                String previous = route.current();
+                String next = route.next();
+                log.warn("Quota fuer Modell '{}' erschoepft; wechsle auf Fallback-Modell '{}' und verwende {} "
+                        + "aufgezeichnete Tool-Ergebnis(se) weiter.", previous, next, recordedToolResults);
+            }
+        }
+    }
+
+    private ChatOptions buildChatOptions(String model, List<ToolCallback> runToolCallbacks) {
+        ChatOptions defaultOptions = chatModel.getOptions();
+        ToolCallingChatOptions.Builder<?> builder = defaultOptions instanceof ToolCallingChatOptions toolCallingOptions
+                ? toolCallingOptions.mutate()
+                : ToolCallingChatOptions.builder().model(defaultOptions.getModel());
+        if (model != null && !model.isBlank()) {
+            builder.model(model);
+        }
+        return builder.toolCallbacks(runToolCallbacks).build();
+    }
+
+    private record ChatAttempt(ChatResponse response, Prompt prompt) {
     }
 
     /**

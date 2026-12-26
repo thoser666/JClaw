@@ -1,5 +1,6 @@
 package biz.brumm.infrastructure.adapter.out.ai;
 
+import biz.brumm.config.AiFallbackProperties;
 import biz.brumm.config.OpenAiProperties;
 import biz.brumm.config.RunBudgetProperties;
 import biz.brumm.domain.model.AgentCommand;
@@ -82,6 +83,7 @@ public class OpenAiCompatibleAiAdapter implements AiProviderPort {
     private final AuditService auditService;
     private final RunBudgetProperties runBudgetProperties;
     private final TelemetryPort telemetry;
+    private final AiFallbackProperties aiFallbackProperties;
     /** Letzte gemessene Prompt-Größe je Konversation (aus {@code usage.prompt_tokens}). */
     private final Map<String, Integer> measuredPromptSizes = new ConcurrentHashMap<>();
 
@@ -138,7 +140,24 @@ public class OpenAiCompatibleAiAdapter implements AiProviderPort {
                                      AuditService auditService, RunBudgetProperties runBudgetProperties) {
         this(properties, tools, mcpToolRegistry, chatMemory, toolPolicy, hookCallbackProvider,
                 compactionServiceProvider, memoryVaultServiceProvider, chatModelProvider, modelCallRetry,
-                promptInjectionGuard, auditService, runBudgetProperties, TelemetryPort.noop());
+                promptInjectionGuard, auditService, runBudgetProperties, TelemetryPort.noop(),
+                AiFallbackProperties.defaults());
+    }
+
+    @SuppressWarnings({"deprecation", "java:S1874"})
+    public OpenAiCompatibleAiAdapter(OpenAiProperties properties, List<AgentTool> tools,
+                                     org.springframework.beans.factory.ObjectProvider<McpToolRegistry> mcpToolRegistry,
+                                     ChatMemory chatMemory, ToolPolicy toolPolicy,
+                                     org.springframework.beans.factory.ObjectProvider<HookCallback> hookCallbackProvider,
+                                     org.springframework.beans.factory.ObjectProvider<CompactionService> compactionServiceProvider,
+                                     org.springframework.beans.factory.ObjectProvider<MemoryVaultService> memoryVaultServiceProvider,
+                                     org.springframework.beans.factory.ObjectProvider<org.springframework.ai.chat.model.ChatModel> chatModelProvider,
+                                     ModelCallRetry modelCallRetry, PromptInjectionGuard promptInjectionGuard,
+                                     AuditService auditService, AiFallbackProperties aiFallbackProperties) {
+        this(properties, tools, mcpToolRegistry, chatMemory, toolPolicy, hookCallbackProvider,
+                compactionServiceProvider, memoryVaultServiceProvider, chatModelProvider, modelCallRetry,
+                promptInjectionGuard, auditService, RunBudgetProperties.defaults(), TelemetryPort.noop(),
+                aiFallbackProperties);
     }
 
     @org.springframework.beans.factory.annotation.Autowired
@@ -152,7 +171,7 @@ public class OpenAiCompatibleAiAdapter implements AiProviderPort {
                                      org.springframework.beans.factory.ObjectProvider<org.springframework.ai.chat.model.ChatModel> chatModelProvider,
                                      ModelCallRetry modelCallRetry, PromptInjectionGuard promptInjectionGuard,
                                      AuditService auditService, RunBudgetProperties runBudgetProperties,
-                                     TelemetryPort telemetry) {
+                                     TelemetryPort telemetry, AiFallbackProperties aiFallbackProperties) {
         this.properties = properties;
         this.httpClient = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(30)).build();
         this.mapper = new ObjectMapper();
@@ -168,6 +187,8 @@ public class OpenAiCompatibleAiAdapter implements AiProviderPort {
         this.runBudgetProperties = runBudgetProperties == null
                 ? RunBudgetProperties.defaults() : runBudgetProperties;
         this.telemetry = telemetry == null ? TelemetryPort.noop() : telemetry;
+        this.aiFallbackProperties = aiFallbackProperties == null
+                ? AiFallbackProperties.defaults() : aiFallbackProperties;
         List<ToolCallback> callbacks = new ArrayList<>(List.of(ToolCallbacks.from(tools.toArray())));
         McpToolRegistry mcpRegistry = mcpToolRegistry.getIfAvailable();
         if (mcpRegistry != null) callbacks.addAll(mcpRegistry.toolCallbacks());
@@ -232,6 +253,7 @@ public class OpenAiCompatibleAiAdapter implements AiProviderPort {
         List<ToolCallback> runToolCallbacks = toolCallbacks.stream()
                 .filter(callback -> caller.allowsTool(callback.getToolDefinition().name()))
                 .toList();
+        ModelFallbackChain route = ModelFallbackChain.create(properties.model(), aiFallbackProperties);
 
         List<ToolInvocation> invocations = new ArrayList<>();
         int iterations = 0;
@@ -239,10 +261,8 @@ public class OpenAiCompatibleAiAdapter implements AiProviderPort {
         String finalContent = "";
         for (int i = 0; i < maxIterations; i++) {
             iterations++;
-            budget.beforeModelCall();
             try {
                 ObjectNode req = mapper.createObjectNode();
-                req.put("model", properties.model());
                 ArrayNode msgs = req.putArray("messages");
                 for (Map<String, Object> m : messages) {
                     ObjectNode mn = msgs.addObject();
@@ -272,17 +292,10 @@ public class OpenAiCompatibleAiAdapter implements AiProviderPort {
                     req.put("tool_choice", "auto");
                 }
 
-                String requestBody = mapper.writeValueAsString(req);
-                // Kurze Aussetzer des Endpunkts wiederholen: 5xx und 429 sind voruebergehend,
-                // 4xx (falscher Schluessel, ungueltige Anfrage) nicht.
-                OpenAiModelResult modelResult = ModelCallTelemetry.call(telemetry, "openai",
-                        () -> {
-                            HttpResponse<String> response = modelCallRetry.call("OpenAI-Chat",
-                                    () -> send(requestBody));
-                            JsonNode parsed = mapper.readTree(response.body());
-                            return new OpenAiModelResult(parsed, parseUsage(parsed));
-                        },
-                        OpenAiModelResult::usage);
+                // Kurze Aussetzer wiederholt ModelCallRetry; bei erschoepfter Quota wechselt
+                // der Lauf auf das naechste kompatible Modell und behaelt alle Tool-Ergebnisse.
+                OpenAiModelResult modelResult = callOpenAiWithFallback(
+                        req, route, budget, invocations.size());
                 JsonNode root = modelResult.root();
                 TokenUsage callUsage = modelResult.usage();
                 usage = usage.plus(callUsage);
@@ -387,6 +400,37 @@ public class OpenAiCompatibleAiAdapter implements AiProviderPort {
         }
     }
 
+    private OpenAiModelResult callOpenAiWithFallback(ObjectNode req, ModelFallbackChain route,
+                                                     RunBudget budget, int recordedToolResults) {
+        while (true) {
+            req.put("model", route.current());
+            String requestBody = mapper.writeValueAsString(req);
+            budget.beforeModelCall();
+            try {
+                return requestOpenAiModel(requestBody);
+            } catch (ModelQuotaExceededException e) {
+                if (!route.hasNext()) {
+                    throw e;
+                }
+                String previous = route.current();
+                String next = route.next();
+                log.warn("Quota fuer Modell '{}' erschoepft; wechsle auf Fallback-Modell '{}' und verwende {} "
+                        + "aufgezeichnete Tool-Ergebnis(se) weiter.", previous, next, recordedToolResults);
+            }
+        }
+    }
+
+    private OpenAiModelResult requestOpenAiModel(String requestBody) {
+        return ModelCallTelemetry.call(telemetry, "openai",
+                () -> {
+                    HttpResponse<String> response = modelCallRetry.call("OpenAI-Chat",
+                            () -> send(requestBody));
+                    JsonNode parsed = mapper.readTree(response.body());
+                    return new OpenAiModelResult(parsed, parseUsage(parsed));
+                },
+                OpenAiModelResult::usage);
+    }
+
     private static TokenUsage parseUsage(JsonNode root) {
         JsonNode usageNode = root.path("usage");
         if (!usageNode.isObject()) {
@@ -453,6 +497,10 @@ public class OpenAiCompatibleAiAdapter implements AiProviderPort {
         try {
             HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
             if (response.statusCode() >= 400) {
+                if (ModelQuotaDetector.isQuotaResponse(response.statusCode(), response.body())) {
+                    throw new ModelQuotaExceededException("OpenAI Quota erschoepft (HTTP "
+                            + response.statusCode() + "): " + response.body());
+                }
                 boolean retryable = response.statusCode() == 429 || response.statusCode() >= 500;
                 throw new ModelCallException("OpenAI HTTP " + response.statusCode() + ": " + response.body(),
                         retryable);

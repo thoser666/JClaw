@@ -94,6 +94,18 @@ class ModelCallRetryTest {
     }
 
     @Test
+    void doesNotRetryAQuotaError() {
+        AtomicInteger calls = new AtomicInteger();
+
+        assertThatThrownBy(() -> retry.call("OpenAI-Chat", () -> {
+            calls.incrementAndGet();
+            throw new ModelCallException("OpenAI HTTP 429: insufficient_quota", true);
+        })).isInstanceOf(ModelCallException.class);
+
+        assertThat(calls).hasValue(1);
+    }
+
+    @Test
     void retriesATemporaryModelError() {
         AtomicInteger calls = new AtomicInteger();
 
