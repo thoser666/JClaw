@@ -58,4 +58,9 @@ public record BackgroundTask(String id, String sessionId, String prompt, Backgro
         return new BackgroundTask(id, sessionId, prompt, BackgroundTaskStatus.FAILED,
                 null, errorMessage, createdAt, started, completed, caller);
     }
+
+    public BackgroundTask withInterrupted(String message, Instant completed, Instant started) {
+        return new BackgroundTask(id, sessionId, prompt, BackgroundTaskStatus.INTERRUPTED,
+                null, message, createdAt, started, completed, caller);
+    }
 }

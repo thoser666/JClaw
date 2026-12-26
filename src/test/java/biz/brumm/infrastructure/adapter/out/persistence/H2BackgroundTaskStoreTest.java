@@ -80,15 +80,41 @@ class H2BackgroundTaskStoreTest {
     }
 
     @Test
-    void markOrphanedRunningAsFailedFlipsAndCounts() {
+    void markOrphanedRunningAsInterruptedFlipsAndCounts() {
         Instant now = Instant.now();
         store.save(new BackgroundTask("bt-run", "s1", "Prompt", BackgroundTaskStatus.RUNNING, null, null, now, now, null));
         store.save(pendingTask("bt-pend", "s1", now));
 
-        int recovered = store.markOrphanedRunningAsFailed("Neustart");
+        int recovered = store.markOrphanedRunningAsInterrupted("Neustart");
 
         assertThat(recovered).isEqualTo(1);
-        assertThat(store.findById("bt-run").orElseThrow().status()).isEqualTo(BackgroundTaskStatus.FAILED);
+        BackgroundTask interrupted = store.findById("bt-run").orElseThrow();
+        assertThat(interrupted.status()).isEqualTo(BackgroundTaskStatus.INTERRUPTED);
+        assertThat(interrupted.error()).isEqualTo("Neustart");
+        assertThat(interrupted.status().isTerminal()).isTrue();
         assertThat(store.findById("bt-pend").orElseThrow().status()).isEqualTo(BackgroundTaskStatus.PENDING);
+    }
+
+    @Test
+    void claimPendingIsAtomicAndIdempotent() {
+        Instant now = Instant.now();
+        store.save(pendingTask("bt-claim", "s1", now));
+
+        boolean first = store.claimPending("bt-claim", now);
+        boolean second = store.claimPending("bt-claim", now);
+
+        assertThat(first).isTrue();
+        assertThat(second).isFalse();
+        assertThat(store.findById("bt-claim").orElseThrow().status()).isEqualTo(BackgroundTaskStatus.RUNNING);
+    }
+
+    @Test
+    void findPendingReturnsOnlyPendingTasks() {
+        Instant now = Instant.now();
+        store.save(pendingTask("bt-p", "s1", now));
+        store.save(new BackgroundTask("bt-done", "s1", "Prompt", BackgroundTaskStatus.COMPLETED, "ok", null,
+                now, now, now));
+
+        assertThat(store.findPending()).extracting(BackgroundTask::id).containsExactly("bt-p");
     }
 }

@@ -12,7 +12,11 @@ import biz.brumm.domain.model.AuditOutcome;
 import biz.brumm.domain.model.CallerContext;
 import biz.brumm.domain.model.GoalStatus;
 import biz.brumm.domain.model.RunBudgetKind;
+import biz.brumm.domain.model.RunKind;
+import biz.brumm.domain.model.RunStatus;
+import biz.brumm.domain.model.RunTrajectory;
 import biz.brumm.domain.model.Session;
+import biz.brumm.domain.model.ToolInvocation;
 import biz.brumm.domain.model.SessionGoal;
 import biz.brumm.domain.model.Skill;
 import biz.brumm.domain.model.TokenUsage;
@@ -21,6 +25,7 @@ import biz.brumm.domain.port.out.ConversationStore;
 import biz.brumm.domain.port.out.PluginHookDispatcher;
 import biz.brumm.domain.port.out.SessionStore;
 import biz.brumm.domain.port.out.SkillProvider;
+import biz.brumm.domain.port.out.TelemetryPort;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
@@ -66,6 +71,9 @@ class ClawAgentServiceTest {
 
     @Mock
     private AuditService auditService;
+
+    @Mock
+    private RunHistoryService runHistoryService;
 
     private final PluginHookDispatcher pluginHooks = PluginHookDispatcher.noop();
 
@@ -321,6 +329,76 @@ class ClawAgentServiceTest {
         verify(goalService).clearGoal("old-id");
         assertThat(result.sessionId()).isNotEqualTo("old-id");
         assertThat(result.sessionId()).isNotBlank();
+    }
+
+    private ClawAgentService serviceWithRunHistory() {
+        return new ClawAgentService(aiProviderPort, new ClawAgentProperties(8, 10),
+                new SkillProperties("./skills", List.of()), skillProvider, sessionService(), pluginHooks,
+                goalService, auditService, RunBudgetProperties.defaults(), TelemetryPort.noop(), runHistoryService);
+    }
+
+    @Test
+    void handleRecordsTrajectoryForTurn() {
+        ClawAgentService service = serviceWithRunHistory();
+        when(runHistoryService.tryStart("turn-1", RunKind.TURN, null, "Aufgabe")).thenReturn(true);
+        when(skillProvider.findAll()).thenReturn(List.of());
+        when(aiProviderPort.execute(any(AgentCommand.class), any(String.class), anyInt()))
+                .thenReturn(AgentResponse.of("Antwort"));
+
+        AgentResponse response = service.handle(new AgentCommand("Aufgabe", null, null, null, "turn-1"));
+
+        assertThat(response.content()).isEqualTo("Antwort");
+        verify(runHistoryService).complete("turn-1", response);
+    }
+
+    @Test
+    void handleReplaysCompletedRunWithoutCallingProvider() {
+        ClawAgentService service = serviceWithRunHistory();
+        Instant finished = Instant.parse("2026-12-26T10:00:00Z");
+        RunTrajectory completed = new RunTrajectory("turn-done", RunKind.TURN, "s1", RunStatus.COMPLETED,
+                finished.minusSeconds(2), finished, "Aufgabe", "Gespeicherte Antwort",
+                List.of(new ToolInvocation("calculate", "{}", "4")), 2, new TokenUsage(3, 4), null);
+        when(runHistoryService.tryStart("turn-done", RunKind.TURN, "s1", "Aufgabe")).thenReturn(false);
+        when(runHistoryService.findById("turn-done")).thenReturn(Optional.of(completed));
+
+        AgentResponse response = service.handle(new AgentCommand("Aufgabe", "s1", null, null, "turn-done"));
+
+        assertThat(response.content()).isEqualTo("Gespeicherte Antwort");
+        assertThat(response.toolInvocations()).hasSize(1);
+        assertThat(response.sessionId()).isEqualTo("s1");
+        verify(aiProviderPort, never()).execute(any(AgentCommand.class), any(String.class), anyInt());
+    }
+
+    @Test
+    void handleRecognizesInterruptedRunWithoutCallingProvider() {
+        ClawAgentService service = serviceWithRunHistory();
+        Instant started = Instant.parse("2026-12-26T10:00:00Z");
+        RunTrajectory interrupted = new RunTrajectory("turn-int", RunKind.TURN, "s1", RunStatus.INTERRUPTED,
+                started, null, "Aufgabe", null, List.of(), 0, TokenUsage.NONE, null);
+        when(runHistoryService.tryStart("turn-int", RunKind.TURN, "s1", "Aufgabe")).thenReturn(false);
+        when(runHistoryService.findById("turn-int")).thenReturn(Optional.of(interrupted));
+
+        assertThatThrownBy(() -> service.handle(new AgentCommand("Aufgabe", "s1", null, null, "turn-int")))
+                .isInstanceOfSatisfying(DuplicateRunException.class, ex -> {
+                    assertThat(ex.runId()).isEqualTo("turn-int");
+                    assertThat(ex.status()).isEqualTo(RunStatus.INTERRUPTED);
+                });
+        verify(aiProviderPort, never()).execute(any(AgentCommand.class), any(String.class), anyInt());
+    }
+
+    @Test
+    void handleMarksRunFailedWhenProviderThrows() {
+        ClawAgentService service = serviceWithRunHistory();
+        when(runHistoryService.tryStart("turn-fail", RunKind.TURN, null, "Aufgabe")).thenReturn(true);
+        when(skillProvider.findAll()).thenReturn(List.of());
+        when(aiProviderPort.execute(any(AgentCommand.class), any(String.class), anyInt()))
+                .thenThrow(new RuntimeException("Provider kaputt"));
+
+        AgentCommand command = new AgentCommand("Aufgabe", null, null, null, "turn-fail");
+        assertThatThrownBy(() -> service.handle(command))
+                .isInstanceOf(RuntimeException.class)
+                .hasMessageContaining("Provider kaputt");
+        verify(runHistoryService).fail("turn-fail", "Provider kaputt");
     }
 
     @Test

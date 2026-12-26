@@ -70,7 +70,7 @@ class JClawApplicationTests {
     @Test
     void schemaMigrationIsWiredAndApplied() {
         assertThat(flyway.info().current()).isNotNull();
-        assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("4");
+        assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("5");
         assertThat(flyway.info().pending()).isEmpty();
         assertThat(jdbc.queryForObject(
                 "SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_NAME = 'SESSION'", Integer.class))
@@ -94,6 +94,11 @@ class JClawApplicationTests {
                         + "(TABLE_NAME = 'API_KEY' AND COLUMN_NAME = 'ROLE')",
                 Integer.class))
                 .isEqualTo(4);
+        // V5: Run-History und Automation-Claims (P4-27/P4-30).
+        assertThat(jdbc.queryForObject(
+                "SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_NAME IN ('AGENT_RUN', 'AUTOMATION_RUN')",
+                Integer.class))
+                .isEqualTo(2);
     }
 
     @Test

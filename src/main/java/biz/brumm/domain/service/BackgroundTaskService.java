@@ -4,6 +4,7 @@ import biz.brumm.domain.model.AgentCommand;
 import biz.brumm.domain.model.BackgroundTask;
 import biz.brumm.domain.model.CallerContext;
 import biz.brumm.domain.model.BackgroundTaskStatus;
+import biz.brumm.domain.model.RunKind;
 import biz.brumm.domain.port.in.ExecuteTaskUseCase;
 import biz.brumm.domain.port.out.BackgroundTaskStore;
 import org.slf4j.Logger;
@@ -20,9 +21,10 @@ import java.util.concurrent.Executor;
  * Startet Agent-Tasks einer Session asynchron im Hintergrund (OpenClaw-Kompatibilität, Punkt P4-08).
  *
  * <p>Der Start persistiert den Task als {@code PENDING} und gibt sofort zurück; die Ausführung
- * läuft über den injizierbaren {@link Executor}. Terminal-Stati sind {@code COMPLETED}/{\code FAILED}
- * und werden persistiert — was die Completion-Benachrichtigung (REST/SSE) über Gateway-Neustarts
- * hinweg möglich macht.</p>
+ * läuft über den injizierbaren {@link Executor}. Terminal-Stati sind {@code COMPLETED},
+ * {@code FAILED} und {@code INTERRUPTED}. Die Übernahme PENDING→RUNNING ist atomar, damit
+ * kein Task doppelt läuft (P4-30); PENDING-Tasks werden nach einem Neustart fortgesetzt,
+ * unterbrochene RUNNING-Tasks werden wiedererkannt.</p>
  */
 @Service
 public class BackgroundTaskService {
@@ -51,29 +53,47 @@ public class BackgroundTaskService {
     }
 
     /**
-     * Führt einen PENDING-Task aus (idempotent: nur PENDING wird übernommen).
+     * Führt einen PENDING-Task aus (idempotent: die Übernahme PENDING→RUNNING ist atomar).
      */
     public BackgroundTask run(String id) {
-        Optional<BackgroundTask> existing = store.findById(id);
-        if (existing.isEmpty()) {
+        Optional<BackgroundTask> before = store.findById(id);
+        if (before.isEmpty()) {
             log.warn("Background-Task '{}' nicht gefunden, Ausführung übersprungen.", id);
             return null;
         }
-        BackgroundTask task = existing.get();
-        if (task.status() != BackgroundTaskStatus.PENDING) {
-            return task;
-        }
         Instant startedAt = Instant.now();
-        store.save(task.withStarted(startedAt));
+        if (!store.claimPending(id, startedAt)) {
+            return store.findById(id).orElse(before.get());
+        }
+        BackgroundTask task = store.findById(id).orElse(before.get());
         CallerContext caller = task.caller() == null ? CallerContext.system() : task.caller();
         try (var _ = CallerContextHolder.activate(caller)) {
             String result = executeTaskUseCase.handle(
-                    new AgentCommand(task.prompt(), task.sessionId(), null, caller)).content();
+                    new AgentCommand(task.prompt(), task.sessionId(), null, caller,
+                            "background:" + task.id(), RunKind.BACKGROUND_TASK)).content();
             return store.save(task.withCompleted(result, Instant.now(), startedAt));
         } catch (RuntimeException ex) {
             log.warn("Background-Task '{}' fehlgeschlagen.", id, ex);
             return store.save(task.withFailed(ex.getMessage(), Instant.now(), startedAt));
         }
+    }
+
+    /**
+     * Setzt nach einem Gateway-Neustart nie gestartete PENDING-Tasks fort (P4-30). Jeder Task
+     * wird erneut über {@link #run(String)} uebernommen; die atomare Uebernahme verhindert
+     * doppelte Ausfuehrung.
+     *
+     * @return die erneut eingeplanten Tasks
+     */
+    public List<BackgroundTask> resumePending() {
+        List<BackgroundTask> pending = store.findPending();
+        for (BackgroundTask task : pending) {
+            executor.execute(() -> run(task.id()));
+        }
+        if (!pending.isEmpty()) {
+            log.info("{} offene(r) Background-Task(s) nach Neustart fortgesetzt.", pending.size());
+        }
+        return pending;
     }
 
     public Optional<BackgroundTask> findById(String id) {

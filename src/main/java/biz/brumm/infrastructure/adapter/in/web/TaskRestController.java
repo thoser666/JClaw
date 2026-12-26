@@ -18,10 +18,10 @@ public class TaskRestController {
 
     @PostMapping
     public ResponseEntity<AgentResponse> triggerTask(@RequestBody TaskRequestDto request) {
-        AgentCommand command = new AgentCommand(request.prompt(), request.contextId());
+        AgentCommand command = new AgentCommand(request.prompt(), request.contextId(), null, null, request.runId());
         AgentResponse response = executeTaskUseCase.handle(command);
         return ResponseEntity.ok(response);
     }
 
-    public record TaskRequestDto(String prompt, String contextId) {}
+    public record TaskRequestDto(String prompt, String contextId, String runId) {}
 }
