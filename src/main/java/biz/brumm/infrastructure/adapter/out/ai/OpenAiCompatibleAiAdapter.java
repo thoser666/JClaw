@@ -25,6 +25,8 @@ import biz.brumm.domain.service.MemoryVaultService;
 import biz.brumm.domain.service.PromptInjectionGuard;
 import biz.brumm.domain.service.RunBudgetContext;
 import biz.brumm.domain.service.RunBudgetExceededException;
+import biz.brumm.domain.service.TaintContext;
+import biz.brumm.domain.service.TaintTracker;
 import biz.brumm.infrastructure.mcp.McpToolRegistry;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -67,6 +69,7 @@ public class OpenAiCompatibleAiAdapter implements AiProviderPort {
 
     /** Antwort an den Nutzer, wenn ein {@code before_tool_call}-Hook das Werkzeug sperrt. */
     private static final String BLOCKED_BY_HOOK = "Tool-Aufruf blockiert durch Hook.";
+    private static final List<String> WEB_TOOL_NAMES = List.of("web_fetch", "web_search");
 
     private final OpenAiProperties properties;
     private final HttpClient httpClient;
@@ -84,6 +87,8 @@ public class OpenAiCompatibleAiAdapter implements AiProviderPort {
     private final RunBudgetProperties runBudgetProperties;
     private final TelemetryPort telemetry;
     private final AiFallbackProperties aiFallbackProperties;
+    private final TaintTracker taintTracker;
+    private final List<String> mcpToolNames;
     /** Letzte gemessene Prompt-Größe je Konversation (aus {@code usage.prompt_tokens}). */
     private final Map<String, Integer> measuredPromptSizes = new ConcurrentHashMap<>();
 
@@ -141,7 +146,7 @@ public class OpenAiCompatibleAiAdapter implements AiProviderPort {
         this(properties, tools, mcpToolRegistry, chatMemory, toolPolicy, hookCallbackProvider,
                 compactionServiceProvider, memoryVaultServiceProvider, chatModelProvider, modelCallRetry,
                 promptInjectionGuard, auditService, runBudgetProperties, TelemetryPort.noop(),
-                AiFallbackProperties.defaults());
+                AiFallbackProperties.defaults(), null);
     }
 
     @SuppressWarnings({"deprecation", "java:S1874"})
@@ -157,7 +162,23 @@ public class OpenAiCompatibleAiAdapter implements AiProviderPort {
         this(properties, tools, mcpToolRegistry, chatMemory, toolPolicy, hookCallbackProvider,
                 compactionServiceProvider, memoryVaultServiceProvider, chatModelProvider, modelCallRetry,
                 promptInjectionGuard, auditService, RunBudgetProperties.defaults(), TelemetryPort.noop(),
-                aiFallbackProperties);
+                aiFallbackProperties, null);
+    }
+
+    public OpenAiCompatibleAiAdapter(OpenAiProperties properties, List<AgentTool> tools,
+                                     org.springframework.beans.factory.ObjectProvider<McpToolRegistry> mcpToolRegistry,
+                                     ChatMemory chatMemory, ToolPolicy toolPolicy,
+                                     org.springframework.beans.factory.ObjectProvider<HookCallback> hookCallbackProvider,
+                                     org.springframework.beans.factory.ObjectProvider<CompactionService> compactionServiceProvider,
+                                     org.springframework.beans.factory.ObjectProvider<MemoryVaultService> memoryVaultServiceProvider,
+                                     org.springframework.beans.factory.ObjectProvider<org.springframework.ai.chat.model.ChatModel> chatModelProvider,
+                                     ModelCallRetry modelCallRetry, PromptInjectionGuard promptInjectionGuard,
+                                     AuditService auditService, AiFallbackProperties aiFallbackProperties,
+                                     TaintTracker taintTracker) {
+        this(properties, tools, mcpToolRegistry, chatMemory, toolPolicy, hookCallbackProvider,
+                compactionServiceProvider, memoryVaultServiceProvider, chatModelProvider, modelCallRetry,
+                promptInjectionGuard, auditService, RunBudgetProperties.defaults(), TelemetryPort.noop(),
+                aiFallbackProperties, taintTracker);
     }
 
     @org.springframework.beans.factory.annotation.Autowired
@@ -171,7 +192,8 @@ public class OpenAiCompatibleAiAdapter implements AiProviderPort {
                                      org.springframework.beans.factory.ObjectProvider<org.springframework.ai.chat.model.ChatModel> chatModelProvider,
                                      ModelCallRetry modelCallRetry, PromptInjectionGuard promptInjectionGuard,
                                      AuditService auditService, RunBudgetProperties runBudgetProperties,
-                                     TelemetryPort telemetry, AiFallbackProperties aiFallbackProperties) {
+                                     TelemetryPort telemetry, AiFallbackProperties aiFallbackProperties,
+                                     TaintTracker taintTracker) {
         this.properties = properties;
         this.httpClient = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(30)).build();
         this.mapper = new ObjectMapper();
@@ -189,9 +211,14 @@ public class OpenAiCompatibleAiAdapter implements AiProviderPort {
         this.telemetry = telemetry == null ? TelemetryPort.noop() : telemetry;
         this.aiFallbackProperties = aiFallbackProperties == null
                 ? AiFallbackProperties.defaults() : aiFallbackProperties;
+        this.taintTracker = taintTracker == null ? TaintTracker.disabled() : taintTracker;
         List<ToolCallback> callbacks = new ArrayList<>(List.of(ToolCallbacks.from(tools.toArray())));
         McpToolRegistry mcpRegistry = mcpToolRegistry.getIfAvailable();
-        if (mcpRegistry != null) callbacks.addAll(mcpRegistry.toolCallbacks());
+        List<ToolCallback> mcpCallbacks = mcpRegistry == null ? List.of() : mcpRegistry.toolCallbacks();
+        callbacks.addAll(mcpCallbacks);
+        this.mcpToolNames = mcpCallbacks.stream()
+                .map(callback -> callback.getToolDefinition().name())
+                .toList();
         this.toolCallbacks = filterByPolicy(callbacks, toolPolicy).stream()
                 .map(callback -> (ToolCallback) new BudgetedToolCallback(callback, this.telemetry))
                 .toList();
@@ -211,6 +238,8 @@ public class OpenAiCompatibleAiAdapter implements AiProviderPort {
         CallerContext caller = command.caller() != null
                 ? command.caller() : CallerContextHolder.currentOrDefault();
         CallerContextHolder.Scope callerScope = CallerContextHolder.activate(caller);
+        TaintContext.Scope taintScope = taintTracker.isEnabled()
+                ? TaintContext.activate(TaintContext.inheritCurrent()) : null;
         try {
         if (promptInjectionGuard != null) {
             PromptInjectionGuard.CheckResult promptCheck =
@@ -333,6 +362,7 @@ public class OpenAiCompatibleAiAdapter implements AiProviderPort {
                         String targs = toolArgs.get(j);
                         String tid = toolIds.get(j);
                         String result = executeTool(tname, targs, runToolCallbacks);
+                        markToolTaint(tname, targs, result, runToolCallbacks);
                         invocations.add(new ToolInvocation(tname, targs, result));
                         boolean available = isAvailableTool(tname, runToolCallbacks);
                         if (auditService != null) {
@@ -395,8 +425,25 @@ public class OpenAiCompatibleAiAdapter implements AiProviderPort {
         return new AgentResponse(finalContent, java.time.Instant.now(), invocations, iterations, command.contextId(),
                 usage);
         } finally {
+            if (taintScope != null) {
+                taintScope.close();
+            }
             callerScope.close();
             scope.close();
+        }
+    }
+
+    /** Markiert den Lauf nach nicht-leeren Ergebnissen von Web- oder MCP-Tools als tainted. */
+    private void markToolTaint(String toolName, String arguments, String result,
+                               List<ToolCallback> availableCallbacks) {
+        if (!taintTracker.isEnabled() || result == null || result.isBlank()
+                || !isAvailableTool(toolName, availableCallbacks)) {
+            return;
+        }
+        if (WEB_TOOL_NAMES.contains(toolName)) {
+            taintTracker.markWebResult(toolName, arguments);
+        } else if (mcpToolNames.contains(toolName)) {
+            taintTracker.markMcpResult(toolName);
         }
     }
 

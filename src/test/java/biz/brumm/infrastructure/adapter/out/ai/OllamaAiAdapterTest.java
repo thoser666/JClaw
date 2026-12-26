@@ -3,14 +3,19 @@ package biz.brumm.infrastructure.adapter.out.ai;
 import biz.brumm.config.AiFallbackProperties;
 import biz.brumm.config.GuardrailProperties;
 import biz.brumm.config.PromptInjectionProperties;
+import biz.brumm.config.RunBudgetProperties;
+import biz.brumm.config.TaintTrackingProperties;
 import biz.brumm.domain.model.AgentCommand;
 import biz.brumm.domain.model.AgentResponse;
 import biz.brumm.domain.model.AuditEventTypes;
 import biz.brumm.domain.model.AuditOutcome;
 import biz.brumm.domain.model.CallerContext;
 import biz.brumm.domain.model.TokenUsage;
+import biz.brumm.domain.model.TaintSource;
+import biz.brumm.domain.model.TaintSourceKind;
 import biz.brumm.domain.model.ToolInvocation;
 import biz.brumm.domain.port.out.AgentTool;
+import biz.brumm.domain.port.out.TelemetryPort;
 import biz.brumm.domain.port.out.ToolPolicy;
 import biz.brumm.domain.service.AgentLoopLimitExceededException;
 import biz.brumm.domain.service.AuditService;
@@ -19,6 +24,9 @@ import biz.brumm.domain.service.CompactionService;
 import biz.brumm.domain.service.CredentialLeakGuard;
 import biz.brumm.domain.service.MemoryVaultService;
 import biz.brumm.domain.service.PromptInjectionGuard;
+import biz.brumm.domain.service.TaintContext;
+import biz.brumm.domain.service.TaintState;
+import biz.brumm.domain.service.TaintTracker;
 import biz.brumm.infrastructure.adapter.out.ai.tool.CalculatorTool;
 import biz.brumm.infrastructure.adapter.out.ai.tool.DateTimeTool;
 import biz.brumm.infrastructure.adapter.out.plugin.NodeSidecarPluginRuntime;
@@ -50,11 +58,15 @@ import org.springframework.ai.model.tool.ToolCallingChatOptions;
 import org.springframework.ai.model.tool.ToolCallingManager;
 import org.springframework.ai.model.tool.ToolExecutionResult;
 import org.springframework.ai.ollama.api.OllamaChatOptions;
+import org.springframework.ai.tool.annotation.Tool;
 import org.springframework.beans.factory.ObjectProvider;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -144,6 +156,124 @@ class OllamaAiAdapterTest {
     }
 
     @Test
+    void webToolResultMarksRunTaintedWhenPromptInjectionIsDisabled() {
+        TaintTracker tracker = new TaintTracker(new TaintTrackingProperties(true, null, null));
+        AssistantMessage webCall = toolCallMessage("web_fetch", "{\"url\":\"https://example.com/a\"}");
+        AtomicReference<TaintState> seen = new AtomicReference<>();
+        when(chatModel.call(any(Prompt.class)))
+                .thenReturn(new ChatResponse(List.of(new Generation(webCall))))
+                .thenAnswer(invocation -> {
+                    seen.set(TaintContext.current().inherited());
+                    return finalResponse("ok");
+                });
+        when(toolCallingManager.executeToolCalls(any(Prompt.class), any(ChatResponse.class)))
+                .thenReturn(executionResult("web_fetch", "externer Inhalt"));
+        OllamaAiAdapter adapter = adapterWithTaint(List.of(new WebFetchStubTool()), tracker);
+
+        AgentResponse response = adapter.execute(new AgentCommand("Lade Seite", null), "System", 5);
+
+        assertThat(response.content()).isEqualTo("ok");
+        assertThat(seen.get()).isNotNull();
+        assertThat(seen.get().sources()).singleElement().satisfies(source -> {
+            assertThat(source.kind()).isEqualTo(TaintSourceKind.WEB);
+            assertThat(source.toolName()).isEqualTo("web_fetch");
+            assertThat(source.reference()).isEqualTo("example.com");
+        });
+    }
+
+    @Test
+    void disabledTaintTrackingLeavesRunUntainted() {
+        AssistantMessage webCall = toolCallMessage("web_fetch", "{\"url\":\"https://example.com/a\"}");
+        AtomicReference<TaintState> seen = new AtomicReference<>();
+        when(chatModel.call(any(Prompt.class)))
+                .thenReturn(new ChatResponse(List.of(new Generation(webCall))))
+                .thenAnswer(invocation -> {
+                    seen.set(TaintContext.current());
+                    return finalResponse("ok");
+                });
+        when(toolCallingManager.executeToolCalls(any(Prompt.class), any(ChatResponse.class)))
+                .thenReturn(executionResult("web_fetch", "externer Inhalt"));
+        OllamaAiAdapter adapter = adapterWithTaint(List.of(new WebFetchStubTool()), TaintTracker.disabled());
+
+        adapter.execute(new AgentCommand("Lade Seite", null), "System", 5);
+
+        assertThat(seen.get()).isNull();
+        assertThat(TaintContext.current()).isNull();
+    }
+
+    @Test
+    void mcpToolResultMarksRunTainted() {
+        TaintTracker tracker = new TaintTracker(new TaintTrackingProperties(true, null, null));
+        String toolName = "math-server_add";
+        McpToolRegistry registry = registryWithMcpTool();
+        when(mcpToolRegistryProvider.getIfAvailable()).thenReturn(registry);
+        AssistantMessage mcpCall = toolCallMessage(toolName, "{}");
+        AtomicReference<TaintState> seen = new AtomicReference<>();
+        when(chatModel.call(any(Prompt.class)))
+                .thenReturn(new ChatResponse(List.of(new Generation(mcpCall))))
+                .thenAnswer(invocation -> {
+                    seen.set(TaintContext.current().inherited());
+                    return finalResponse("ok");
+                });
+        when(toolCallingManager.executeToolCalls(any(Prompt.class), any(ChatResponse.class)))
+                .thenReturn(executionResult(toolName, "5"));
+        OllamaAiAdapter adapter = adapterWithTaint(List.of(), tracker);
+
+        adapter.execute(new AgentCommand("Addiere", null), "System", 5);
+
+        assertThat(seen.get()).isNotNull();
+        assertThat(seen.get().sources()).singleElement().satisfies(source -> {
+            assertThat(source.kind()).isEqualTo(TaintSourceKind.MCP);
+            assertThat(source.toolName()).isEqualTo(toolName);
+            assertThat(source.reference()).isEqualTo(toolName);
+        });
+    }
+
+    @Test
+    void taintSurvivesProviderFallback() {
+        TaintTracker tracker = new TaintTracker(new TaintTrackingProperties(true, null, null));
+        AssistantMessage webCall = toolCallMessage("web_fetch", "{\"url\":\"https://example.com/a\"}");
+        AtomicBoolean taintedAfterFallback = new AtomicBoolean();
+        when(chatModel.call(any(Prompt.class)))
+                .thenReturn(new ChatResponse(List.of(new Generation(webCall))))
+                .thenThrow(new ModelCallException("HTTP 429: insufficient_quota", true))
+                .thenAnswer(invocation -> {
+                    taintedAfterFallback.set(TaintContext.isTainted());
+                    return finalResponse("ok");
+                });
+        when(toolCallingManager.executeToolCalls(any(Prompt.class), any(ChatResponse.class)))
+                .thenReturn(executionResult("web_fetch", "externer Inhalt"));
+        OllamaAiAdapter adapter = adapterWithTaint(List.of(new WebFetchStubTool()), tracker,
+                new AiFallbackProperties(List.of("qwen3:fallback")));
+
+        AgentResponse response = adapter.execute(new AgentCommand("Lade Seite", null), "System", 5);
+
+        assertThat(response.content()).isEqualTo("ok");
+        assertThat(taintedAfterFallback).isTrue();
+    }
+
+    @Test
+    void runInheritsTaintFromParentContext() {
+        TaintTracker tracker = new TaintTracker(new TaintTrackingProperties(true, null, null));
+        TaintState parent = new TaintState();
+        parent.add(new TaintSource(TaintSourceKind.CHANNEL, "channel_inbound", Instant.now(), "ch-1"));
+        AtomicBoolean taintedDuringRun = new AtomicBoolean();
+        when(chatModel.call(any(Prompt.class))).thenAnswer(invocation -> {
+            taintedDuringRun.set(TaintContext.isTainted());
+            return finalResponse("ok");
+        });
+        OllamaAiAdapter adapter = adapterWithTaint(List.of(), tracker);
+
+        try (var _ = TaintContext.activate(parent)) {
+            adapter.execute(new AgentCommand("Hallo", null), "System", 5);
+            assertThat(TaintContext.current()).isSameAs(parent);
+        }
+
+        assertThat(taintedDuringRun).isTrue();
+        assertThat(parent.sources()).hasSize(1);
+    }
+
+    @Test
     void givesUpAfterTheConfiguredAttemptsAndRethrowsTheLastError() {
         when(chatModel.call(any(Prompt.class))).thenThrow(new RuntimeException("Connection refused"));
         OllamaAiAdapter adapter = adapter(List.of(), newMemory(), name -> true, withRetry());
@@ -228,6 +358,39 @@ class OllamaAiAdapterTest {
         return new OllamaAiAdapter(chatModel, toolCallingManager, tools, mcpToolRegistryProvider, newMemory(), policy,
                 hookProvider, compactionProvider, memoryVaultServiceProvider, nodeSidecarPluginRuntimeProvider,
                 noRetry(), null, audit);
+    }
+
+    private OllamaAiAdapter adapterWithTaint(List<AgentTool> tools, TaintTracker tracker) {
+        return adapterWithTaint(tools, tracker, AiFallbackProperties.defaults());
+    }
+
+    private OllamaAiAdapter adapterWithTaint(List<AgentTool> tools, TaintTracker tracker,
+                                             AiFallbackProperties fallback) {
+        when(chatModel.getOptions()).thenReturn(OllamaChatOptions.builder().model("qwen3:8b").build());
+        @SuppressWarnings("unchecked")
+        ObjectProvider<biz.brumm.domain.port.out.HookCallback> hookProvider = mock(ObjectProvider.class);
+        when(hookProvider.getIfAvailable()).thenReturn(null);
+        @SuppressWarnings("unchecked")
+        ObjectProvider<CompactionService> compactionProvider = mock(ObjectProvider.class);
+        when(compactionProvider.getIfAvailable()).thenReturn(null);
+        when(memoryVaultServiceProvider.getIfAvailable()).thenReturn(null);
+        return new OllamaAiAdapter(chatModel, toolCallingManager, tools, mcpToolRegistryProvider, newMemory(),
+                name -> true, hookProvider, compactionProvider, memoryVaultServiceProvider,
+                nodeSidecarPluginRuntimeProvider, noRetry(), null, null, RunBudgetProperties.defaults(),
+                TelemetryPort.noop(), fallback, tracker);
+    }
+
+    private ToolExecutionResult executionResult(String toolName, String result) {
+        return ToolExecutionResult.builder()
+                .conversationHistory(List.of(
+                        new SystemMessage("System"),
+                        new UserMessage("Frage"),
+                        toolCallMessage(toolName, "{}"),
+                        ToolResponseMessage.builder()
+                                .responses(List.of(new ToolResponseMessage.ToolResponse(
+                                        TOOL_CALL_ID, toolName, result)))
+                                .build()))
+                .build();
     }
 
     private ToolExecutionResult executionResultWithToolResult(String result) {
@@ -772,11 +935,22 @@ class OllamaAiAdapterTest {
     }
 
     private AssistantMessage toolCallMessage() {
+        return toolCallMessage("getCurrentDateTime", "{}");
+    }
+
+    private AssistantMessage toolCallMessage(String name, String arguments) {
         return AssistantMessage.builder()
                 .content("")
                 .toolCalls(List.of(new AssistantMessage.ToolCall(
-                        TOOL_CALL_ID, "function", "getCurrentDateTime", "{}")))
+                        TOOL_CALL_ID, "function", name, arguments)))
                 .build();
+    }
+
+    static class WebFetchStubTool implements AgentTool {
+        @Tool(name = "web_fetch", description = "Laedt externen Inhalt.")
+        public String fetch(String url) {
+            return "externer Inhalt";
+        }
     }
 
     private ChatResponse finalResponse(String content) {

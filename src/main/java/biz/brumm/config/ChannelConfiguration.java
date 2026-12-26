@@ -7,6 +7,7 @@ import biz.brumm.domain.service.AuditService;
 import biz.brumm.domain.service.ChannelService;
 import biz.brumm.domain.service.CredentialLeakGuard;
 import biz.brumm.domain.service.PromptInjectionGuard;
+import biz.brumm.domain.service.TaintTracker;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
@@ -26,8 +27,9 @@ public class ChannelConfiguration {
                                           CredentialLeakGuard credentialLeakGuard,
                                           PluginHookDispatcher pluginHooks,
                                           PromptInjectionGuard promptInjectionGuard,
-                                          AuditService auditService) {
+                                          AuditService auditService,
+                                          TaintTracker taintTracker) {
         return new ChannelService(channelStore, adapters, credentialLeakGuard, pluginHooks,
-                promptInjectionGuard, auditService);
+                promptInjectionGuard, auditService, taintTracker);
     }
 }

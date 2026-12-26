@@ -22,27 +22,36 @@ public class ChannelService {
     private final PluginHookDispatcher pluginHooks;
     private final PromptInjectionGuard promptInjectionGuard;
     private final AuditService auditService;
+    private final TaintTracker taintTracker;
     private final Map<ChannelType, ChannelAdapter> adapters = new EnumMap<>(ChannelType.class);
 
     public ChannelService(ChannelStore channelStore, List<ChannelAdapter> adapterList,
                           CredentialLeakGuard credentialLeakGuard, PluginHookDispatcher pluginHooks) {
-        this(channelStore, adapterList, credentialLeakGuard, pluginHooks, null, null);
+        this(channelStore, adapterList, credentialLeakGuard, pluginHooks, null, null, null);
     }
 
     public ChannelService(ChannelStore channelStore, List<ChannelAdapter> adapterList,
                           CredentialLeakGuard credentialLeakGuard, PluginHookDispatcher pluginHooks,
                           PromptInjectionGuard promptInjectionGuard) {
-        this(channelStore, adapterList, credentialLeakGuard, pluginHooks, promptInjectionGuard, null);
+        this(channelStore, adapterList, credentialLeakGuard, pluginHooks, promptInjectionGuard, null, null);
     }
 
     public ChannelService(ChannelStore channelStore, List<ChannelAdapter> adapterList,
                           CredentialLeakGuard credentialLeakGuard, PluginHookDispatcher pluginHooks,
                           PromptInjectionGuard promptInjectionGuard, AuditService auditService) {
+        this(channelStore, adapterList, credentialLeakGuard, pluginHooks, promptInjectionGuard, auditService, null);
+    }
+
+    public ChannelService(ChannelStore channelStore, List<ChannelAdapter> adapterList,
+                          CredentialLeakGuard credentialLeakGuard, PluginHookDispatcher pluginHooks,
+                          PromptInjectionGuard promptInjectionGuard, AuditService auditService,
+                          TaintTracker taintTracker) {
         this.channelStore = channelStore;
         this.credentialLeakGuard = credentialLeakGuard;
         this.pluginHooks = pluginHooks;
         this.promptInjectionGuard = promptInjectionGuard;
         this.auditService = auditService;
+        this.taintTracker = taintTracker;
         for (ChannelAdapter adapter : adapterList) {
             adapters.put(adapter.channelType(), adapter);
             registriert(adapter.channelType());
@@ -217,6 +226,9 @@ public class ChannelService {
                 log.warn("Eingehende Nachricht auf '{}' blockiert (Prompt-Injection-Schutz).", message.channelId());
                 return false;
             }
+        }
+        if (taintTracker != null) {
+            taintTracker.markChannelInbound(message.channelId());
         }
         channelStore.saveMessage(message);
         log.info("Eingehende Nachricht auf '{}' empfangen.", message.channelId());

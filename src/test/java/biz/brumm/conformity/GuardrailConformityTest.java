@@ -5,11 +5,13 @@ import biz.brumm.config.AuthProperties;
 import biz.brumm.config.GuardrailProperties;
 import biz.brumm.config.PluginRuntimeProperties;
 import biz.brumm.config.PromptInjectionProperties;
+import biz.brumm.config.TaintTrackingProperties;
 import biz.brumm.config.ToolPolicyProperties;
 import biz.brumm.domain.service.AuditService;
 import biz.brumm.domain.service.CredentialLeakGuard;
 import biz.brumm.domain.service.PromptInjectionGuard;
 import biz.brumm.domain.service.SecretEgressGuard;
+import biz.brumm.domain.service.TaintTracker;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -42,6 +44,8 @@ class GuardrailConformityTest {
     private PromptInjectionProperties promptInjection;
     @Autowired
     private AuditProperties audit;
+    @Autowired
+    private TaintTrackingProperties taintTracking;
 
     @Test
     void guardBeansAreWired() {
@@ -56,6 +60,9 @@ class GuardrailConformityTest {
                 .isNotNull();
         assertThat(context.getBean(AuditService.class))
                 .describedAs("AuditService muss als Bean verdrahtet sein.")
+                .isNotNull();
+        assertThat(context.getBean(TaintTracker.class))
+                .describedAs("TaintTracker muss als Bean verdrahtet sein.")
                 .isNotNull();
     }
 
@@ -81,6 +88,15 @@ class GuardrailConformityTest {
                 .isEqualTo(PromptInjectionProperties.Mode.WARN);
         assertThat(promptInjection.patterns())
                 .describedAs("Ohne explizite Konfiguration gibt es keine zusaetzlichen Muster.")
+                .isEmpty();
+        assertThat(taintTracking.enabled())
+                .describedAs("Taint-Tracking darf nicht ohne explizite Freigabe aktiv sein.")
+                .isFalse();
+        assertThat(taintTracking.approvalTtl())
+                .describedAs("Standard-Gueltigkeit einer Freigabe ist 5 Minuten.")
+                .isEqualTo(TaintTrackingProperties.DEFAULT_APPROVAL_TTL);
+        assertThat(taintTracking.writeTools())
+                .describedAs("Ohne explizite Konfiguration gibt es keine zusaetzlichen schreibenden Tools.")
                 .isEmpty();
         assertThat(audit.enabled())
                 .describedAs("Audit-Ledger darf nicht ohne explizite Freigabe aktiv sein.")
