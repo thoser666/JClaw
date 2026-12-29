@@ -23,6 +23,7 @@ public final class AuditEventTypes {
     public static final String TAINT_APPROVAL_EXPIRED = "taint.approval_expired";
     public static final String TAINT_TOOL_BLOCKED = "taint.tool_blocked";
     public static final String TAINT_TOOL_EXECUTED = "taint.tool_executed";
+    public static final String RATE_LIMIT_EXCEEDED = "rate_limit.exceeded";
 
     private AuditEventTypes() {
     }

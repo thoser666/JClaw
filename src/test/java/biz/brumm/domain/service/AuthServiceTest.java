@@ -1,5 +1,6 @@
 package biz.brumm.domain.service;
 
+import biz.brumm.config.AuthProperties;
 import biz.brumm.config.CallerProperties;
 import biz.brumm.domain.model.ApiKey;
 import biz.brumm.domain.port.out.ApiKeyStore;
@@ -85,6 +86,38 @@ class AuthServiceTest {
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("Aufrufer-Rolle");
         verify(apiKeyStore, never()).save(any());
+    }
+
+    @Test
+    void createApiKeyRejectsBlankName() {
+        assertThatThrownBy(() -> authService.createApiKey("   "))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("Name");
+        verify(apiKeyStore, never()).save(any());
+    }
+
+    @Test
+    void createApiKeyRejectsTooManyActiveTokens() {
+        AuthProperties properties = new AuthProperties(true, java.util.Set.of(), null, 2);
+        AuthService limited = new AuthService(apiKeyStore, null, null, properties);
+        when(apiKeyStore.findAll()).thenReturn(List.of(
+                new ApiKey("id-1", "a", "h1", java.time.Instant.now()),
+                new ApiKey("id-2", "b", "h2", java.time.Instant.now())));
+
+        assertThatThrownBy(() -> limited.createApiKey("third"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("Maximale Anzahl")
+                .hasMessageContaining("2");
+        verify(apiKeyStore, never()).save(any());
+    }
+
+    @Test
+    void createApiKeyTrimsNameAndStoresIt() {
+        when(apiKeyStore.save(any())).thenReturn(null);
+
+        authService.createApiKey("  my-key  ");
+
+        verify(apiKeyStore).save(argThat(key -> "my-key".equals(key.name())));
     }
 
     @Test

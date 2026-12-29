@@ -62,6 +62,31 @@ class AuthRestControllerTest {
     }
 
     @Test
+    void createTokenPassesTrimmedRoleAndReturnsIt() throws Exception {
+        when(authService.createApiKey("bot", "restricted")).thenReturn("raw-token-role");
+
+        mockMvc.perform(post("/api/v1/auth/tokens")
+                        .contentType("application/json")
+                        .content("{\"name\": \" bot \", \"role\": \" restricted \"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.token").value("raw-token-role"))
+                .andExpect(jsonPath("$.name").value("bot"))
+                .andExpect(jsonPath("$.role").value("restricted"));
+    }
+
+    @Test
+    void createTokenReturns400WithClearMessageOnValidationOrLimitError() throws Exception {
+        when(authService.createApiKey("bot", "unknown"))
+                .thenThrow(new IllegalArgumentException("Unbekannte Aufrufer-Rolle: unknown"));
+
+        mockMvc.perform(post("/api/v1/auth/tokens")
+                        .contentType("application/json")
+                        .content("{\"name\": \"bot \", \"role\": \"unknown\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error").value("Unbekannte Aufrufer-Rolle: unknown"));
+    }
+
+    @Test
     void deleteTokenReturns200() throws Exception {
         mockMvc.perform(delete("/api/v1/auth/tokens/id-1"))
                 .andExpect(status().isOk())

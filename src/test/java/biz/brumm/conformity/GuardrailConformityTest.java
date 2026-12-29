@@ -5,6 +5,7 @@ import biz.brumm.config.AuthProperties;
 import biz.brumm.config.GuardrailProperties;
 import biz.brumm.config.PluginRuntimeProperties;
 import biz.brumm.config.PromptInjectionProperties;
+import biz.brumm.config.RateLimitProperties;
 import biz.brumm.config.TaintTrackingProperties;
 import biz.brumm.config.ToolPolicyProperties;
 import biz.brumm.config.WebhookVerificationProperties;
@@ -39,6 +40,8 @@ class GuardrailConformityTest {
     private GuardrailProperties guardrail;
     @Autowired
     private AuthProperties auth;
+    @Autowired
+    private RateLimitProperties rateLimit;
     @Autowired
     private PluginRuntimeProperties pluginRuntime;
     @Autowired
@@ -90,6 +93,24 @@ class GuardrailConformityTest {
                 .isFalse();
         assertThat(auth.publicPaths())
                 .describedAs("Öffentliche Pfade dürfen nicht konfiguriert sein (deny-by-default).")
+                .isEmpty();
+        assertThat(auth.bootstrapToken())
+                .describedAs("Bootstrap-Geheimnis ist standardmaessig leer (deny-by-default).")
+                .isNull();
+        assertThat(auth.maxTokens())
+                .describedAs("Standard-Maximum fuer aktive API-Tokens ist 100.")
+                .isEqualTo(AuthProperties.DEFAULT_MAX_TOKENS);
+        assertThat(rateLimit.enabled())
+                .describedAs("Rate-Limits duerfen nicht ohne explizite Freigabe aktiv sein (No-op).")
+                .isFalse();
+        assertThat(rateLimit.api().requestsPerMinute())
+                .describedAs("Allgemeines Rate-Limit ist standardmaessig 120 Anfragen pro Minute.")
+                .isEqualTo(RateLimitProperties.DEFAULT_API_REQUESTS_PER_MINUTE);
+        assertThat(rateLimit.auth().requestsPerMinute())
+                .describedAs("Rate-Limit fuer Auth-Endpunkte ist standardmaessig 10 Anfragen pro Minute.")
+                .isEqualTo(RateLimitProperties.DEFAULT_AUTH_REQUESTS_PER_MINUTE);
+        assertThat(rateLimit.trustedProxies())
+                .describedAs("Ohne explizite Konfiguration wird X-Forwarded-For ignoriert.")
                 .isEmpty();
         assertThat(promptInjection.enabled())
                 .describedAs("Prompt-Injection-Schutz darf nicht ohne explizite Freigabe aktiv sein.")

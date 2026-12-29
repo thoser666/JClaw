@@ -1,6 +1,5 @@
 package biz.brumm.infrastructure.adapter.in.web;
 
-import biz.brumm.domain.model.ApiKey;
 import biz.brumm.domain.service.AuthService;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
@@ -41,21 +40,30 @@ public class AuthRestController {
      * Erstellt einen neuen API-Token. Der rohe Token wird nur einmalig in der Antwort ausgegeben.
      */
     @PostMapping("/tokens")
-    public ResponseEntity<Map<String, String>> createToken(@RequestBody Map<String, String> body) {
+    public ResponseEntity<Map<String, String>> createToken(@RequestBody(required = false) Map<String, String> body) {
+        if (body == null) {
+            return ResponseEntity.badRequest().body(Map.of("error", "Name ist erforderlich."));
+        }
         String name = body.get("name");
         if (name == null || name.isBlank()) {
             return ResponseEntity.badRequest().body(Map.of("error", "Name ist erforderlich."));
         }
-
         String role = body.get("role");
-        String rawToken = role == null || role.isBlank()
-                ? authService.createApiKey(name)
-                : authService.createApiKey(name, role);
+        String normalizedName = name.strip();
+        String normalizedRole = role == null || role.isBlank() ? null : role.trim();
+        String rawToken;
+        try {
+            rawToken = normalizedRole == null
+                    ? authService.createApiKey(normalizedName)
+                    : authService.createApiKey(normalizedName, normalizedRole);
+        } catch (IllegalArgumentException e) {
+            return ResponseEntity.badRequest().body(Map.of("error", e.getMessage()));
+        }
         Map<String, String> response = new java.util.LinkedHashMap<>();
         response.put("token", rawToken);
-        response.put("name", name);
-        if (role != null && !role.isBlank()) {
-            response.put("role", role.trim());
+        response.put("name", normalizedName);
+        if (normalizedRole != null) {
+            response.put("role", normalizedRole);
         }
         response.put("message", "Token wurde erstellt. Speichere ihn sicher — er wird nicht erneut angezeigt.");
         return ResponseEntity.ok(response);

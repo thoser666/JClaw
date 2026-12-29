@@ -202,7 +202,13 @@ Die JSON5-Datei wird beim Start automatisch geladen und überschreibt Werte aus 
 | `jclaw.security.webhook.timestamp-tolerance` | `PT5M` | Maximale Abweichung fuer Webhook-Zeitstempel und Replay-Fenster (ISO-8601-Dauer, positiv) |
 | `jclaw.security.webhook.max-body-bytes` | `1048576` | Maximale Groesse des rohen Webhook-Request-Bodys in Bytes; groessere Payloads werden mit HTTP 400 abgelehnt |
 | `jclaw.auth.enabled` | `false` | API-Token-Authentifizierung für alle `/api/**`-Endpunkte |
-| `jclaw.auth.public-paths` | `-` (leer) | Öffentliche Pfade ohne Auth (z. B. `/api/v1/gateway/status`) |
+| `jclaw.auth.public-paths` | `-` (leer) | Öffentliche Pfade ohne Auth (z. B. `/api/v1/gateway/status`); exakte Pfade oder volle Segmente, Wildcards wie `/**` werden beim Start abgelehnt |
+| `jclaw.auth.bootstrap-token` | `-` (leer) | Optionales Bootstrap-Geheimnis fuer die erste Token-Anlage von ausserhalb von Loopback (leer = aus; Deny-by-Default) |
+| `jclaw.auth.max-tokens` | `100` | Maximale Anzahl aktiver API-Tokens; danach wird die Token-Anlage mit klarer Meldung abgelehnt |
+| `jclaw.security.rate-limit.enabled` | `false` | Lokale In-Memory-Rate-Limits fur `/api/**` aktivieren (Deny-by-Default: No-op, Issue #65) |
+| `jclaw.security.rate-limit.api.requests-per-minute` | `120` | Allgemeines Limit pro Client und Pfadgruppe fur `/api/**` |
+| `jclaw.security.rate-limit.auth.requests-per-minute` | `10` | Strengeres Limit pro Client fur `/api/v1/auth/**` |
+| `jclaw.security.rate-limit.trusted-proxies` | `-` (leer) | Quellen (IP/CIDR), deren `X-Forwarded-For` akzeptiert wird; leer = Header wird ignoriert |
 | `jclaw.security.remote-control.enabled` | `false` | Schaltet die Fernsteuerungs-APIs (Computer Use, Browser-Relais) frei (Deny-by-Default; ohne Freigabe antworten sie mit 403) |
 | `jclaw.security.remote-control.allow-unauthenticated` | `false` | Betreibt die Fernsteuerung bewusst ohne Auth (nur lokale Entwicklung); ohne diesen Schalter startet die App nicht, wenn `enabled=true` und `jclaw.auth.enabled=false` |
 | `jclaw.security.prompt-injection.enabled` | `false` | Schaltet den Prompt-Injection-Schutz fuer externe Inhalte frei (Deny-by-Default) |
@@ -928,21 +934,25 @@ jclaw.security.audit.retention-days=30
 
 * **Hash-Kette:** Jedes Ereignis hat eine lueckenlose Sequenz (`sequence`), den `prev_hash` des Vorgaengers und einen `entry_hash` (SHA-256 ueber die kanonisch, laengenpraefixierte Kodierung aller Felder). Parallele Appends werden ueber eine Transaktion mit `SELECT ... FOR UPDATE` auf der Anchor-Zeile serialisiert und sind konfliktfrei.
 * **Anchor:** Die Tabelle `audit_anchor` haelt das Kettenende (`last_sequence`, `last_hash`) und die Retention-Grenze (`pruned_through_sequence`, `pruned_through_hash`). Die Verifikation erkennt geaenderte Ereignisse, geloeschte Ereignisse in der Mitte, Sequenzluecken, Umordnungen und ein Abschneiden am Ende; eine bereinigte Kette bleibt ab der Retention-Grenze weiter pruefbar.
-* **Ereignisse:** `auth.token_created`, `auth.token_deleted`, `auth.failed`, `remote_control.access`, `tool.call` (inkl. Policy-/unbekanntem Tool und Hook-Blockade), `plugin.load` (inkl. Provenance und `before_install`-Hook), `secret_egress.blocked`, `prompt_injection.decision`, `agent.budget_exceeded`, `config.apply`, `channel.binding_created`, `channel.binding_deleted`, `channel.webhook_rejected`, `audit.retention` sowie `taint.approval_requested`, `taint.approval_granted`, `taint.approval_rejected`, `taint.approval_expired`, `taint.tool_blocked` und `taint.tool_executed`.
+* **Ereignisse:** `auth.token_created`, `auth.token_deleted`, `auth.failed`, `rate_limit.exceeded`, `remote_control.access`, `tool.call` (inkl. Policy-/unbekanntem Tool und Hook-Blockade), `plugin.load` (inkl. Provenance und `before_install`-Hook), `secret_egress.blocked`, `prompt_injection.decision`, `agent.budget_exceeded`, `config.apply`, `channel.binding_created`, `channel.binding_deleted`, `channel.webhook_rejected`, `audit.retention` sowie `taint.approval_requested`, `taint.approval_granted`, `taint.approval_rejected`, `taint.approval_expired`, `taint.tool_blocked` und `taint.tool_executed`.
 * **Redaktion:** Akteur, Ziel und Metadaten werden ueber den `CredentialLeakGuard` redigiert und gekuerzt. Roh-Tokens, Secrets, vollstaendige Prompts, Nachrichteninhalte, Tool-Argumente/-Ergebnisse werden nie gespeichert; verbotene Metadaten-Schluessel (z. B. `prompt`, `content`, `token`, `secret`) werden verworfen.
 * **Retention:** Aeltere Ereignisse werden als Praefix entfernt; der Anchor bewahrt die Grenze (`pruned_through_*`), die Bereinigung wird als `audit.retention` protokolliert. Die Pruefung laeuft bei aktivierter Retention gedrosselt beim Schreiben und ueber `AuditService.pruneExpired()`.
 * **Schreibfehler:** Schlaegt das Speichern fehl, wird der Fehler geloggt und `record` wirft `AuditWriteException` (HTTP 503); das Ereignis gilt nie als erfolgreich auditiert. Sicherheitskritische Gates wie Remote-Control lehnen den Zugriff dann fail-closed mit 503 ab; beobachtende Pfade nutzen `recordBestEffort` und setzen den Ablauf ohne Erfolgs-Audit fort.
 * **REST-Abfrage:** `GET /api/v1/audit/events` (Filter `from`/`to` als ISO-8601, `eventType`, `outcome` = `ALLOWED`/`BLOCKED`/`FAILED`, `actor`; Pagination `page`/`size`, neueste zuerst) und `GET /api/v1/audit/verify`. Beide Endpunkte sind bei `jclaw.auth.enabled=true` token-geschuetzt.
 * **No-op bei `enabled=false`:** Es werden keine Ereignisse geschrieben; Abfrage und Verifikation bestehender Daten bleiben moeglich.
 
-### Auth (P2-06)
+### Auth (P2-06, Issue #65)
 
 API-Token-Authentifizierung für die REST-API:
 
 * **Aktivieren:** `jclaw.auth.enabled=true` in `application.properties` oder `openclaw.json`
-* **Token erstellen:** `POST /api/v1/auth/tokens` mit `{"name": "mein-token"}` — gibt das rohe Token nur einmalig zurück
+* **Token erstellen:** `POST /api/v1/auth/tokens` mit `{"name": "mein-token", "role": "system"}` — gibt das rohe Token nur einmalig zurück; Name und Rolle werden validiert, leere Namen, unbekannte Rollen und ueberschrittenes `jclaw.auth.max-tokens` werden mit HTTP 400 abgelehnt
 * **Token verwenden:** `Authorization: Bearer <token>` in HTTP-Headern
-* **Öffentliche Pfade:** `/api/v1/gateway/status`, `/api/v1/gateway/health`, `/api/v1/gateway/ready`, Static Resources und Auth-Endpunkte sind immer ohne Token erreichbar
+* **Geschuetzte Auth-Endpunkte:** Bei `jclaw.auth.enabled=true` sind alle `/api/v1/auth/**`-Endpunkte nur mit gueltigem Token und der Rolle `system` nutzbar (normale Rollen erhalten 403, fehlende/ungueltige Tokens 401 mit `WWW-Authenticate: Bearer`); abgelehnte Zugriffe werden als `auth.failed` auditiert
+* **Bootstrap ohne Token:** Wenn noch kein Token existiert, ist `POST /api/v1/auth/tokens` nur ueber Loopback (`127.0.0.1`/`::1`) oder mit dem konfigurierten Geheimnis `jclaw.auth.bootstrap-token` (Header `X-Bootstrap-Token` oder `Authorization: Bearer <bootstrap-token>`) erlaubt; sonst fail-closed 401/403 mit `auth.failed`
+* **Öffentliche Pfade:** `/api/v1/gateway/status`, `/api/v1/gateway/health`, `/api/v1/gateway/ready`, Static Resources und explizit konfigurierte `jclaw.auth.public-paths` sind ohne Token erreichbar. Muster matchen exakte Pfade oder volle Segmente (`/api/v1/foo` oeffnet `/api/v1/foo/bar`, aber nicht `/api/v1/foobar`); Wildcards wie `/**`, `..`, abschliessende Schraegstriche und Muster unter `/api/v1/auth` werden mit klarer Meldung abgelehnt
+* **Startwarnung:** Ist `jclaw.auth.enabled=false` und die API nicht nur an Loopback gebunden (Standardbindung oder z. B. `0.0.0.0`) oder sind Remote-Control/Channels aktiv, loggt der Start eine WARNung ohne Secrets
+* **Rate-Limits:** `jclaw.security.rate-limit.enabled=true` aktiviert lokale Limits pro Client und Pfadgruppe (`api`/`auth`); bei Ueberschreitung antwortet die API mit 429, `Retry-After` und generischer Meldung, die Aktion wird nicht ausgefuehrt und `rate_limit.exceeded` wird ohne Token und ohne rohe IP (gehashter Client) auditiert. `X-Forwarded-For` wird nur von Quellen aus `jclaw.security.rate-limit.trusted-proxies` akzeptiert. Limits gelten auch bei `jclaw.auth.enabled=false`
 
 ### Health und Readiness
 
