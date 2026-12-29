@@ -26,6 +26,8 @@ import biz.brumm.infrastructure.mcp.McpToolRegistry;
 import biz.brumm.support.InMemoryToolApprovalStore;
 import org.junit.jupiter.api.Test;
 import org.springframework.ai.chat.memory.ChatMemory;
+import org.springframework.ai.chat.memory.InMemoryChatMemoryRepository;
+import org.springframework.ai.chat.memory.MessageWindowChatMemory;
 import org.springframework.ai.support.ToolCallbacks;
 import org.springframework.ai.tool.annotation.Tool;
 import org.springframework.beans.factory.ObjectProvider;
@@ -385,6 +387,58 @@ class OpenAiCompatibleAiAdapterTest {
     }
 
     @Test
+    @SuppressWarnings({"deprecation", "java:S1874"})
+    void taintedConversationHistoryRestoresTaintInNextRun() {
+        AtomicInteger requests = new AtomicInteger();
+        HttpServer server = startServer(requests, 200, WEB_FETCH_CALL_BODY, 200, ANSWER_BODY,
+                200, PROBE_CALL_BODY, 200, ANSWER_BODY);
+        ChatMemory memory = MessageWindowChatMemory.builder() // NOSONAR
+                .chatMemoryRepository(new InMemoryChatMemoryRepository()) // NOSONAR
+                .maxMessages(20)
+                .build();
+        TaintTracker tracker = new TaintTracker(new TaintTrackingProperties(true, null, null));
+
+        OpenAiCompatibleAiAdapter firstRun = adapterWithTaint(server,
+                List.of(new WebFetchTool(), new ProbeTool()), tracker, null, memory);
+        firstRun.execute(new AgentCommand("Lade Seite", "ctx-openai-history"), "System", 4);
+
+        OpenAiCompatibleAiAdapter laterRun = adapterWithTaint(server,
+                List.of(new ProbeTool()), tracker, null, memory);
+        AgentResponse response = laterRun.execute(
+                new AgentCommand("Weiter", "ctx-openai-history"), "System", 3);
+
+        assertThat(response.toolInvocations()).singleElement().satisfies(invocation ->
+                assertThat(invocation.result()).isEqualTo("true"));
+        server.stop(0);
+    }
+
+    @Test
+    @SuppressWarnings({"deprecation", "java:S1874"})
+    void cleanConversationHistoryStartsUntaintedInNextRun() {
+        AtomicInteger requests = new AtomicInteger();
+        HttpServer server = startServer(requests, 200, ANSWER_BODY,
+                200, PROBE_CALL_BODY, 200, ANSWER_BODY);
+        ChatMemory memory = MessageWindowChatMemory.builder() // NOSONAR
+                .chatMemoryRepository(new InMemoryChatMemoryRepository()) // NOSONAR
+                .maxMessages(20)
+                .build();
+        TaintTracker tracker = new TaintTracker(new TaintTrackingProperties(true, null, null));
+
+        OpenAiCompatibleAiAdapter firstRun = adapterWithTaint(server,
+                List.of(new ProbeTool()), tracker, null, memory);
+        firstRun.execute(new AgentCommand("Hallo", "ctx-openai-clean"), "System", 3);
+
+        OpenAiCompatibleAiAdapter laterRun = adapterWithTaint(server,
+                List.of(new ProbeTool()), tracker, null, memory);
+        AgentResponse response = laterRun.execute(
+                new AgentCommand("Weiter", "ctx-openai-clean"), "System", 3);
+
+        assertThat(response.toolInvocations()).singleElement().satisfies(invocation ->
+                assertThat(invocation.result()).isEqualTo("false"));
+        server.stop(0);
+    }
+
+    @Test
     void toolPolicyBlocksWriteToolBeforeTaintGate() throws Exception {
         AtomicInteger requests = new AtomicInteger();
         HttpServer server = startServer(requests, 200, WEB_FETCH_CALL_BODY, 200, RUN_COMMAND_CALL_BODY,
@@ -471,14 +525,25 @@ class OpenAiCompatibleAiAdapterTest {
                 retry, guard, audit, fallback);
     }
 
-    @SuppressWarnings("unchecked")
     private static OpenAiCompatibleAiAdapter adapterWithTaint(HttpServer server, List<AgentTool> tools,
                                                              TaintTracker tracker, McpToolRegistry registry) {
+        return adapterWithTaint(server, tools, tracker, registry, null);
+    }
+
+    @SuppressWarnings({"unchecked", "deprecation", "java:S1874"})
+    private static OpenAiCompatibleAiAdapter adapterWithTaint(HttpServer server, List<AgentTool> tools,
+                                                             TaintTracker tracker, McpToolRegistry registry,
+                                                             ChatMemory providedMemory) { // NOSONAR
         OpenAiProperties properties = new OpenAiProperties(
                 "http://localhost:" + server.getAddress().getPort(), "test-key", "gpt-test");
         ToolPolicy policy = name -> true;
-        ChatMemory memory = mock(ChatMemory.class);
-        when(memory.get(org.mockito.ArgumentMatchers.anyString())).thenReturn(List.of());
+        ChatMemory memory; // NOSONAR
+        if (providedMemory != null) {
+            memory = providedMemory;
+        } else {
+            memory = mock(ChatMemory.class); // NOSONAR
+            when(memory.get(org.mockito.ArgumentMatchers.anyString())).thenReturn(List.of());
+        }
         ObjectProvider<McpToolRegistry> mcpProvider = mock(ObjectProvider.class);
         when(mcpProvider.getIfAvailable()).thenReturn(registry);
         return new OpenAiCompatibleAiAdapter(properties, tools, mcpProvider, memory, policy,

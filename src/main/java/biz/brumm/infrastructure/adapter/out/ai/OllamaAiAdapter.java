@@ -316,6 +316,7 @@ public class OllamaAiAdapter implements AiProviderPort {
         messages.add(new SystemMessage(effectiveSystemPrompt));
         if (hasContext) {
             List<Message> history = chatMemory.get(command.contextId());
+            taintTracker.restoreFromHistory(history, mcpToolNames);
             // Compaction: Ältere Nachrichten durch Zusammenfassung ersetzen
             if (compactionService != null && compactionService.isCompactionNeeded(history, measuredPromptTokens)) {
                 // Writer-Trigger (P4-02): vollständige Konversation vor der Kompression
@@ -564,7 +565,7 @@ public class OllamaAiAdapter implements AiProviderPort {
         List<Message> conversation = new ArrayList<>(finalPrompt.getInstructions().stream()
                 .filter(message -> !(message instanceof SystemMessage))
                 .toList());
-        conversation.add(finalAnswer);
+        conversation.add(taintTracker.tagAssistant(finalAnswer));
 
         chatMemory.clear(contextId);
         chatMemory.add(contextId, List.copyOf(conversation));

@@ -284,6 +284,63 @@ class OllamaAiAdapterTest {
     }
 
     @Test
+    @SuppressWarnings({"deprecation", "java:S1874"})
+    void taintedConversationHistoryRestoresTaintInNextRun() {
+        TaintTracker tracker = new TaintTracker(new TaintTrackingProperties(true, null, null));
+        var memory = newMemory();
+        AssistantMessage webCall = toolCallMessage("web_fetch", "{\"url\":\"https://example.com/a\"}");
+        when(chatModel.call(any(Prompt.class)))
+                .thenReturn(new ChatResponse(List.of(new Generation(webCall))))
+                .thenReturn(finalResponse("ok"));
+        when(toolCallingManager.executeToolCalls(any(Prompt.class), any(ChatResponse.class)))
+                .thenReturn(executionResult("web_fetch", "externer Inhalt"));
+        OllamaAiAdapter firstRun = adapterWithTaint(List.of(new WebFetchStubTool()), tracker, memory);
+
+        firstRun.execute(new AgentCommand("Lade Seite", "ctx-history"), "System", 5);
+        assertThat(memory.get("ctx-history")).isNotEmpty();
+
+        AtomicReference<TaintState> seen = new AtomicReference<>();
+        when(chatModel.call(any(Prompt.class))).thenAnswer(invocation -> {
+            seen.set(TaintContext.current().inherited());
+            return finalResponse("weiter");
+        });
+        OllamaAiAdapter laterRun = adapterWithTaint(List.of(), tracker, memory);
+
+        laterRun.execute(new AgentCommand("Weiter", "ctx-history"), "System", 5);
+
+        assertThat(seen.get()).isNotNull();
+        assertThat(seen.get().isTainted()).isTrue();
+        assertThat(seen.get().sources()).singleElement().satisfies(source -> {
+            assertThat(source.kind()).isEqualTo(TaintSourceKind.WEB);
+            assertThat(source.toolName()).isEqualTo("web_fetch");
+            assertThat(source.reference()).isEqualTo("example.com");
+        });
+    }
+
+    @Test
+    @SuppressWarnings({"deprecation", "java:S1874"})
+    void cleanConversationHistoryStartsUntaintedInNextRun() {
+        TaintTracker tracker = new TaintTracker(new TaintTrackingProperties(true, null, null));
+        var memory = newMemory();
+        when(chatModel.call(any(Prompt.class))).thenReturn(finalResponse("Antwort"));
+        OllamaAiAdapter firstRun = adapterWithTaint(List.of(), tracker, memory);
+
+        firstRun.execute(new AgentCommand("Hallo", "ctx-clean"), "System", 5);
+
+        AtomicReference<TaintState> seen = new AtomicReference<>();
+        when(chatModel.call(any(Prompt.class))).thenAnswer(invocation -> {
+            seen.set(TaintContext.current().inherited());
+            return finalResponse("weiter");
+        });
+        OllamaAiAdapter laterRun = adapterWithTaint(List.of(), tracker, memory);
+
+        laterRun.execute(new AgentCommand("Weiter", "ctx-clean"), "System", 5);
+
+        assertThat(seen.get()).isNotNull();
+        assertThat(seen.get().isTainted()).isFalse();
+    }
+
+    @Test
     void taintedRunBlocksWriteToolAndCreatesPendingApproval() {
         TaintTracker tracker = new TaintTracker(new TaintTrackingProperties(true, null, null));
         AssistantMessage webCall = toolCallMessage("web_fetch", "{\"url\":\"https://example.com/a\"}");
@@ -403,11 +460,22 @@ class OllamaAiAdapterTest {
     }
 
     private OllamaAiAdapter adapterWithTaint(List<AgentTool> tools, TaintTracker tracker) {
-        return adapterWithTaint(tools, tracker, AiFallbackProperties.defaults());
+        return adapterWithTaint(tools, tracker, AiFallbackProperties.defaults(), newMemory());
+    }
+
+    @SuppressWarnings({"deprecation", "java:S1874"})
+    private OllamaAiAdapter adapterWithTaint(List<AgentTool> tools, TaintTracker tracker, ChatMemory memory) { // NOSONAR
+        return adapterWithTaint(tools, tracker, AiFallbackProperties.defaults(), memory);
     }
 
     private OllamaAiAdapter adapterWithTaint(List<AgentTool> tools, TaintTracker tracker,
                                              AiFallbackProperties fallback) {
+        return adapterWithTaint(tools, tracker, fallback, newMemory());
+    }
+
+    @SuppressWarnings({"deprecation", "java:S1874"})
+    private OllamaAiAdapter adapterWithTaint(List<AgentTool> tools, TaintTracker tracker,
+                                             AiFallbackProperties fallback, ChatMemory memory) { // NOSONAR
         when(chatModel.getOptions()).thenReturn(OllamaChatOptions.builder().model("qwen3:8b").build());
         @SuppressWarnings("unchecked")
         ObjectProvider<biz.brumm.domain.port.out.HookCallback> hookProvider = mock(ObjectProvider.class);
@@ -416,7 +484,7 @@ class OllamaAiAdapterTest {
         ObjectProvider<CompactionService> compactionProvider = mock(ObjectProvider.class);
         when(compactionProvider.getIfAvailable()).thenReturn(null);
         when(memoryVaultServiceProvider.getIfAvailable()).thenReturn(null);
-        return new OllamaAiAdapter(chatModel, toolCallingManager, tools, mcpToolRegistryProvider, newMemory(),
+        return new OllamaAiAdapter(chatModel, toolCallingManager, tools, mcpToolRegistryProvider, memory,
                 name -> true, hookProvider, compactionProvider, memoryVaultServiceProvider,
                 nodeSidecarPluginRuntimeProvider, noRetry(), null, null, RunBudgetProperties.defaults(),
                 TelemetryPort.noop(), fallback, tracker);
@@ -753,7 +821,7 @@ class OllamaAiAdapterTest {
 
     @Test
     void executeStoresAndReusesConversationForSameContextId() {
-        ChatMemory memory = newMemory();
+        var memory = newMemory();
         OllamaAiAdapter adapter = adapter(List.of(), memory);
 
         when(chatModel.call(any(Prompt.class))).thenReturn(finalResponse("Antwort 1"));
@@ -773,7 +841,7 @@ class OllamaAiAdapterTest {
 
     @Test
     void executeWithoutContextIdKeepsConversationsSeparate() {
-        ChatMemory memory = newMemory();
+        var memory = newMemory();
         OllamaAiAdapter adapter = adapter(List.of(), memory);
 
         when(chatModel.call(any(Prompt.class))).thenReturn(finalResponse("Antwort A"));
@@ -901,7 +969,7 @@ class OllamaAiAdapterTest {
 
     @Test
     void compactionUsesMeasuredPromptTokensOfThePreviousTurn() {
-        ChatMemory memory = newMemory();
+        var memory = newMemory();
         CompactionService compactionService = mock(CompactionService.class);
         when(compactionService.isCompactionNeeded(any(), anyInt())).thenReturn(false);
         @SuppressWarnings("unchecked")

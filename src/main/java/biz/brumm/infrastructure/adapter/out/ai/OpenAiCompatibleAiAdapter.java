@@ -269,6 +269,7 @@ public class OpenAiCompatibleAiAdapter implements AiProviderPort {
         messages.add(Map.of("role", "system", "content", effectiveSystemPrompt));
         if (hasContext) {
             List<Message> history = chatMemory.get(command.contextId());
+            taintTracker.restoreFromHistory(history, mcpToolNames);
             if (compactionService != null && compactionService.isCompactionNeeded(history, measuredPromptTokens)) {
                 if (memoryVaultService != null) {
                     memoryVaultService.syncConversation(command.contextId());
@@ -422,7 +423,9 @@ public class OpenAiCompatibleAiAdapter implements AiProviderPort {
         if (hasContext) {
             chatMemory.add(command.contextId(), new UserMessage(command.prompt()));
             if (!finalContent.isBlank()) {
-                chatMemory.add(command.contextId(), new org.springframework.ai.chat.messages.AssistantMessage(finalContent));
+                org.springframework.ai.chat.messages.AssistantMessage storedAnswer = taintTracker.tagAssistant(
+                        new org.springframework.ai.chat.messages.AssistantMessage(finalContent));
+                chatMemory.add(command.contextId(), storedAnswer);
             }
             if (usage.promptTokens() > 0) {
                 measuredPromptSizes.put(command.contextId(), usage.promptTokens());
