@@ -15,6 +15,8 @@ import java.util.Map;
 @RequestMapping("/api/v1/auth")
 public class AuthRestController {
 
+    private static final String ERROR_KEY = "error";
+
     private final AuthService authService;
 
     public AuthRestController(AuthService authService) {
@@ -42,11 +44,11 @@ public class AuthRestController {
     @PostMapping("/tokens")
     public ResponseEntity<Map<String, String>> createToken(@RequestBody(required = false) Map<String, String> body) {
         if (body == null) {
-            return ResponseEntity.badRequest().body(Map.of("error", "Name ist erforderlich."));
+            return ResponseEntity.badRequest().body(Map.of(ERROR_KEY, "Name ist erforderlich."));
         }
         String name = body.get("name");
         if (name == null || name.isBlank()) {
-            return ResponseEntity.badRequest().body(Map.of("error", "Name ist erforderlich."));
+            return ResponseEntity.badRequest().body(Map.of(ERROR_KEY, "Name ist erforderlich."));
         }
         String role = body.get("role");
         String normalizedName = name.strip();
@@ -57,7 +59,7 @@ public class AuthRestController {
                     ? authService.createApiKey(normalizedName)
                     : authService.createApiKey(normalizedName, normalizedRole);
         } catch (IllegalArgumentException e) {
-            return ResponseEntity.badRequest().body(Map.of("error", e.getMessage()));
+            return ResponseEntity.badRequest().body(Map.of(ERROR_KEY, e.getMessage()));
         }
         Map<String, String> response = new java.util.LinkedHashMap<>();
         response.put("token", rawToken);

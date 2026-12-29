@@ -127,13 +127,13 @@ public class RateLimitFilter extends OncePerRequestFilter {
             byte[] digest = MessageDigest.getInstance("SHA-256")
                     .digest(client.getBytes(StandardCharsets.UTF_8));
             return HexFormat.of().formatHex(digest, 0, 8);
-        } catch (NoSuchAlgorithmException e) {
+        } catch (NoSuchAlgorithmException _) {
             return "unavailable";
         }
     }
 
     private static void sendTooMany(HttpServletResponse response, Instant now) throws IOException {
-        long retryAfter = 60 - Math.floorMod(now.getEpochSecond(), 60);
+        long retryAfter = 60L - Math.floorMod(now.getEpochSecond(), 60);
         response.setStatus(429);
         response.setHeader("Retry-After", String.valueOf(retryAfter));
         response.setContentType("application/json");

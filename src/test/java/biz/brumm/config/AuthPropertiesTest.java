@@ -34,16 +34,21 @@ class AuthPropertiesTest {
 
     @Test
     void rejectsWildcardAndInvalidPublicPaths() {
-        assertThatThrownBy(() -> new AuthProperties(true, Set.of("/**")))
+        Set<String> wildcard = Set.of("/**");
+        assertThatThrownBy(() -> new AuthProperties(true, wildcard))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("Ungueltiges public-path-Muster");
-        assertThatThrownBy(() -> new AuthProperties(true, Set.of("/api/v1/*")))
+        Set<String> segmentWildcard = Set.of("/api/v1/*");
+        assertThatThrownBy(() -> new AuthProperties(true, segmentWildcard))
                 .isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> new AuthProperties(true, Set.of("api/v1/foo")))
+        Set<String> relative = Set.of("api/v1/foo");
+        assertThatThrownBy(() -> new AuthProperties(true, relative))
                 .isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> new AuthProperties(true, Set.of("/api/v1/foo/")))
+        Set<String> trailingSlash = Set.of("/api/v1/foo/");
+        assertThatThrownBy(() -> new AuthProperties(true, trailingSlash))
                 .isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> new AuthProperties(true, Set.of("/api/v1/auth/tokens")))
+        Set<String> authPath = Set.of("/api/v1/auth/tokens");
+        assertThatThrownBy(() -> new AuthProperties(true, authPath))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("Auth-Endpunkte");
     }

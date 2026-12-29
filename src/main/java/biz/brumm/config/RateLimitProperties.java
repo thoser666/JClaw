@@ -3,6 +3,7 @@ package biz.brumm.config;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
 import java.net.InetAddress;
+import java.net.UnknownHostException;
 import java.util.List;
 
 /**
@@ -65,13 +66,13 @@ public record RateLimitProperties(boolean enabled, Limit api, Limit auth, List<S
                         remoteAddress);
             }
             return InetAddress.getByName(proxy).equals(InetAddress.getByName(remoteAddress));
-        } catch (RuntimeException | java.net.UnknownHostException e) {
+        } catch (RuntimeException | UnknownHostException _) {
             return false;
         }
     }
 
     private static boolean matchesCidr(String network, int prefix, String remoteAddress) throws
-            java.net.UnknownHostException {
+            UnknownHostException {
         byte[] networkBytes = InetAddress.getByName(network).getAddress();
         byte[] remoteBytes = InetAddress.getByName(remoteAddress).getAddress();
         if (networkBytes.length != remoteBytes.length || prefix < 0 || prefix > networkBytes.length * 8) {

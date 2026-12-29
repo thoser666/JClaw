@@ -76,7 +76,7 @@ public class AuthInterceptor implements HandlerInterceptor {
         ApiKey key = null;
         try {
             key = authService.findApiKeyByToken(token).orElse(null);
-        } catch (RuntimeException e) {
+        } catch (RuntimeException _) {
             log.debug("Authentifizierter Akteur nicht ermittelbar.");
         }
         if (isAuthManagementPath(path)
@@ -98,7 +98,7 @@ public class AuthInterceptor implements HandlerInterceptor {
         List<ApiKey> existing;
         try {
             existing = authService.listApiKeys();
-        } catch (RuntimeException e) {
+        } catch (RuntimeException _) {
             return true;
         }
         return existing == null || existing.isEmpty();
