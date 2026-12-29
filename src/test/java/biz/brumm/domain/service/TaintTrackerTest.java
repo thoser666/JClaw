@@ -12,6 +12,7 @@ import org.springframework.ai.chat.messages.UserMessage;
 
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -311,6 +312,28 @@ class TaintTrackerTest {
             assertThat(source.toolName()).isEqualTo("web_fetch");
             assertThat(source.reference()).isEqualTo("example.com");
         });
+    }
+
+    @Test
+    void restoreFromHistorySkipsCorruptMarkersAndBlankToolResults() {
+        TaintState state = new TaintState();
+        TaintTracker tracker = tracker(true);
+        AssistantMessage corruptMarker = AssistantMessage.builder().content("Antwort")
+                .properties(Map.of(TaintTracker.HISTORY_METADATA_KEY, "{ kaputt"))
+                .build();
+        AssistantMessage nullMarker = AssistantMessage.builder().content("Antwort")
+                .properties(Map.of(TaintTracker.HISTORY_METADATA_KEY, "null"))
+                .build();
+        ToolResponseMessage blankResult = ToolResponseMessage.builder().responses(List.of(
+                new ToolResponseMessage.ToolResponse("call-1", "web_fetch", "   "))).build();
+        List<Message> history = List.of(corruptMarker, nullMarker, blankResult);
+
+        try (var _ = TaintContext.activate(state)) {
+            tracker.restoreFromHistory(history, Set.of("mcp_search"));
+        }
+
+        assertThat(state.isTainted()).isFalse();
+        assertThat(state.sources()).isEmpty();
     }
 
     @Test

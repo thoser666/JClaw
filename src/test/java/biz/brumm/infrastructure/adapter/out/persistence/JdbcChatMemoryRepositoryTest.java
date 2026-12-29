@@ -103,6 +103,20 @@ class JdbcChatMemoryRepositoryTest {
     }
 
     @Test
+    void ignoresNonObjectMetadata() {
+        jdbcTemplate.update("""
+                INSERT INTO chat_message (conversation_id, message_order, message_type, message_json)
+                VALUES (?, ?, ?, ?)""",
+                "ctx-meta-invalid", 0, "USER",
+                "{\"type\":\"USER\",\"text\":\"Frage\",\"metadata\":\"kaputt\"}");
+
+        List<Message> loaded = repository.findByConversationId("ctx-meta-invalid");
+
+        assertThat(loaded).singleElement().extracting(Message::getText).isEqualTo("Frage");
+        assertThat(loaded.get(0).getMetadata()).doesNotContainValue("kaputt");
+    }
+
+    @Test
     void saveAllReplacesExistingMessages() {
         repository.saveAll("ctx-1", List.of(new UserMessage("a")));
 
