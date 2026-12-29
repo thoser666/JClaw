@@ -13,6 +13,7 @@ import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -136,32 +137,52 @@ public class TaintTracker {
     private Set<String> restoreMarkers(List<Message> history) {
         Set<String> restoredKeys = new HashSet<>();
         for (Message message : history) {
-            if (message == null) {
-                continue;
-            }
-            Object raw = message.getMetadata().get(HISTORY_METADATA_KEY);
-            if (!(raw instanceof String encoded) || encoded.isBlank()) {
-                continue;
-            }
-            try {
-                TaintSource[] restored = MAPPER.readValue(encoded, TaintSource[].class);
-                if (restored != null) {
-                    for (TaintSource source : restored) {
-                        if (source != null && source.kind() != null) {
-                            addIfMissing(source);
-                            restoredKeys.add(sourceKey(source.kind(), source.toolName()));
-                        }
-                    }
+            if (message != null) {
+                for (TaintSource source : decodeMarker(message)) {
+                    addIfMissing(source);
+                    restoredKeys.add(sourceKey(source.kind(), source.toolName()));
                 }
-            } catch (RuntimeException _) {
-                // Unlesbarer Marker: Tool-Ergebnisse werden weiter unten ausgewertet (fail-closed).
             }
         }
         return restoredKeys;
     }
 
+    private static List<TaintSource> decodeMarker(Message message) {
+        Object raw = message.getMetadata().get(HISTORY_METADATA_KEY);
+        if (!(raw instanceof String encoded) || encoded.isBlank()) {
+            return List.of();
+        }
+        try {
+            TaintSource[] restored = MAPPER.readValue(encoded, TaintSource[].class);
+            if (restored == null) {
+                return List.of();
+            }
+            List<TaintSource> sources = new ArrayList<>();
+            for (TaintSource source : restored) {
+                if (source != null && source.kind() != null) {
+                    sources.add(source);
+                }
+            }
+            return sources;
+        } catch (RuntimeException _) {
+            // Unlesbarer Marker: Tool-Ergebnisse werden weiter unten ausgewertet (fail-closed).
+            return List.of();
+        }
+    }
+
     private void restoreToolResponses(List<Message> history, Collection<String> mcpToolNames,
                                       Set<String> markerSources) {
+        Map<String, String> argumentsById = collectToolArguments(history);
+        for (Message message : history) {
+            if (message instanceof ToolResponseMessage toolResponseMessage) {
+                for (ToolResponseMessage.ToolResponse response : toolResponseMessage.getResponses()) {
+                    restoreResponse(response, argumentsById, mcpToolNames, markerSources);
+                }
+            }
+        }
+    }
+
+    private static Map<String, String> collectToolArguments(List<Message> history) {
         Map<String, String> argumentsById = new HashMap<>();
         for (Message message : history) {
             if (message instanceof AssistantMessage assistantMessage) {
@@ -170,27 +191,31 @@ public class TaintTracker {
                         argumentsById.put(toolCall.id(), toolCall.arguments());
                     }
                 }
-            } else if (message instanceof ToolResponseMessage toolResponseMessage) {
-                for (ToolResponseMessage.ToolResponse response : toolResponseMessage.getResponses()) {
-                    if (isBlank(response.name()) || isBlank(response.responseData())) {
-                        continue;
-                    }
-                    if (WEB_TOOL_NAMES.contains(response.name())) {
-                        if (markerSources.contains(sourceKey(TaintSourceKind.WEB, response.name()))) {
-                            continue;
-                        }
-                        addIfMissing(new TaintSource(TaintSourceKind.WEB, response.name(), Instant.now(),
-                                sanitizeReference(webReference(response.name(), argumentsById.get(response.id())))));
-                    } else if (mcpToolNames != null && mcpToolNames.contains(response.name())) {
-                        if (markerSources.contains(sourceKey(TaintSourceKind.MCP, response.name()))) {
-                            continue;
-                        }
-                        addIfMissing(new TaintSource(TaintSourceKind.MCP, response.name(), Instant.now(),
-                                sanitizeReference(response.name())));
-                    }
-                }
             }
         }
+        return argumentsById;
+    }
+
+    private void restoreResponse(ToolResponseMessage.ToolResponse response, Map<String, String> argumentsById,
+                                 Collection<String> mcpToolNames, Set<String> markerSources) {
+        if (isBlank(response.name()) || isBlank(response.responseData())) {
+            return;
+        }
+        if (WEB_TOOL_NAMES.contains(response.name())) {
+            addRestored(TaintSourceKind.WEB, response.name(),
+                    sanitizeReference(webReference(response.name(), argumentsById.get(response.id()))),
+                    markerSources);
+        } else if (mcpToolNames != null && mcpToolNames.contains(response.name())) {
+            addRestored(TaintSourceKind.MCP, response.name(), sanitizeReference(response.name()), markerSources);
+        }
+    }
+
+    private static void addRestored(TaintSourceKind kind, String toolName, String reference,
+                                    Set<String> markerSources) {
+        if (markerSources.contains(sourceKey(kind, toolName))) {
+            return;
+        }
+        addIfMissing(new TaintSource(kind, toolName, Instant.now(), reference));
     }
 
     private static String sourceKey(TaintSourceKind kind, String toolName) {

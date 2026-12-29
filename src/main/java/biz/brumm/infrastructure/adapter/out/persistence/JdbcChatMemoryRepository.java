@@ -76,7 +76,7 @@ public class JdbcChatMemoryRepository implements ChatMemoryRepository {
             node.put("text", message.getText());
         }
         Map<String, Object> metadata = message.getMetadata();
-        if (metadata != null && !metadata.isEmpty()) {
+        if (!metadata.isEmpty()) {
             node.set("metadata", objectMapper.valueToTree(metadata));
         }
         if (message instanceof AssistantMessage assistantMessage) {
@@ -117,12 +117,8 @@ public class JdbcChatMemoryRepository implements ChatMemoryRepository {
         Map<String, Object> metadata = readMetadata(node);
 
         return switch (type) {
-            case SYSTEM -> metadata.isEmpty()
-                    ? new SystemMessage(text)
-                    : SystemMessage.builder().text(text).metadata(metadata).build();
-            case USER -> metadata.isEmpty()
-                    ? new UserMessage(text)
-                    : UserMessage.builder().text(text).metadata(metadata).build();
+            case SYSTEM -> new SystemMessage(text);
+            case USER -> new UserMessage(text);
             case ASSISTANT -> {
                 List<AssistantMessage.ToolCall> toolCalls = new ArrayList<>();
                 JsonNode toolCallsNode = node.get("toolCalls");

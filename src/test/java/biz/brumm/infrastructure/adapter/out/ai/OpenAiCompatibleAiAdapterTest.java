@@ -387,7 +387,8 @@ class OpenAiCompatibleAiAdapterTest {
     }
 
     @Test
-    void taintedConversationHistoryRestoresTaintInNextRun() throws Exception {
+    @SuppressWarnings({"deprecation", "java:S1874"})
+    void taintedConversationHistoryRestoresTaintInNextRun() {
         AtomicInteger requests = new AtomicInteger();
         HttpServer server = startServer(requests, 200, WEB_FETCH_CALL_BODY, 200, ANSWER_BODY,
                 200, PROBE_CALL_BODY, 200, ANSWER_BODY);
@@ -412,7 +413,8 @@ class OpenAiCompatibleAiAdapterTest {
     }
 
     @Test
-    void cleanConversationHistoryStartsUntaintedInNextRun() throws Exception {
+    @SuppressWarnings({"deprecation", "java:S1874"})
+    void cleanConversationHistoryStartsUntaintedInNextRun() {
         AtomicInteger requests = new AtomicInteger();
         HttpServer server = startServer(requests, 200, ANSWER_BODY,
                 200, PROBE_CALL_BODY, 200, ANSWER_BODY);
@@ -528,7 +530,7 @@ class OpenAiCompatibleAiAdapterTest {
         return adapterWithTaint(server, tools, tracker, registry, null);
     }
 
-    @SuppressWarnings("unchecked")
+    @SuppressWarnings({"unchecked", "deprecation", "java:S1874"})
     private static OpenAiCompatibleAiAdapter adapterWithTaint(HttpServer server, List<AgentTool> tools,
                                                              TaintTracker tracker, McpToolRegistry registry,
                                                              ChatMemory providedMemory) {

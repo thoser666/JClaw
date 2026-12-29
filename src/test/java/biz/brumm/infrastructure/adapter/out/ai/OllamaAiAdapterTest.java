@@ -284,6 +284,7 @@ class OllamaAiAdapterTest {
     }
 
     @Test
+    @SuppressWarnings({"deprecation", "java:S1874"})
     void taintedConversationHistoryRestoresTaintInNextRun() {
         TaintTracker tracker = new TaintTracker(new TaintTrackingProperties(true, null, null));
         ChatMemory memory = newMemory();
@@ -317,6 +318,7 @@ class OllamaAiAdapterTest {
     }
 
     @Test
+    @SuppressWarnings({"deprecation", "java:S1874"})
     void cleanConversationHistoryStartsUntaintedInNextRun() {
         TaintTracker tracker = new TaintTracker(new TaintTrackingProperties(true, null, null));
         ChatMemory memory = newMemory();
@@ -461,6 +463,7 @@ class OllamaAiAdapterTest {
         return adapterWithTaint(tools, tracker, AiFallbackProperties.defaults(), newMemory());
     }
 
+    @SuppressWarnings({"deprecation", "java:S1874"})
     private OllamaAiAdapter adapterWithTaint(List<AgentTool> tools, TaintTracker tracker, ChatMemory memory) {
         return adapterWithTaint(tools, tracker, AiFallbackProperties.defaults(), memory);
     }
@@ -470,6 +473,7 @@ class OllamaAiAdapterTest {
         return adapterWithTaint(tools, tracker, fallback, newMemory());
     }
 
+    @SuppressWarnings({"deprecation", "java:S1874"})
     private OllamaAiAdapter adapterWithTaint(List<AgentTool> tools, TaintTracker tracker,
                                              AiFallbackProperties fallback, ChatMemory memory) {
         when(chatModel.getOptions()).thenReturn(OllamaChatOptions.builder().model("qwen3:8b").build());
