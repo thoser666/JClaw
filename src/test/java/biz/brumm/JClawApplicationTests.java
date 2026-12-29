@@ -70,7 +70,7 @@ class JClawApplicationTests {
     @Test
     void schemaMigrationIsWiredAndApplied() {
         assertThat(flyway.info().current()).isNotNull();
-        assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("5");
+        assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("6");
         assertThat(flyway.info().pending()).isEmpty();
         assertThat(jdbc.queryForObject(
                 "SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_NAME = 'SESSION'", Integer.class))
@@ -99,6 +99,11 @@ class JClawApplicationTests {
                 "SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_NAME IN ('AGENT_RUN', 'AUTOMATION_RUN')",
                 Integer.class))
                 .isEqualTo(2);
+        // V6: persistente Operator-Freigaben (Issue #61).
+        assertThat(jdbc.queryForObject(
+                "SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_NAME = 'TOOL_APPROVAL'",
+                Integer.class))
+                .isEqualTo(1);
     }
 
     @Test

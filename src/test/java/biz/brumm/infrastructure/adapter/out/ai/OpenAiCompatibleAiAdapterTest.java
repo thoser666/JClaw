@@ -5,19 +5,25 @@ import biz.brumm.config.AiRetryProperties;
 import biz.brumm.config.GuardrailProperties;
 import biz.brumm.config.OpenAiProperties;
 import biz.brumm.config.PromptInjectionProperties;
+import biz.brumm.config.RunBudgetProperties;
 import biz.brumm.config.TaintTrackingProperties;
 import biz.brumm.domain.model.AgentCommand;
 import biz.brumm.domain.model.AgentResponse;
 import biz.brumm.domain.model.AuditEventTypes;
 import biz.brumm.domain.model.AuditOutcome;
+import biz.brumm.domain.model.ToolApprovalRequest;
+import biz.brumm.domain.model.ToolApprovalStatus;
 import biz.brumm.domain.port.out.AgentTool;
+import biz.brumm.domain.port.out.TelemetryPort;
 import biz.brumm.domain.port.out.ToolPolicy;
 import biz.brumm.domain.service.AuditService;
 import biz.brumm.domain.service.CredentialLeakGuard;
 import biz.brumm.domain.service.PromptInjectionGuard;
 import biz.brumm.domain.service.TaintContext;
 import biz.brumm.domain.service.TaintTracker;
+import biz.brumm.domain.service.ToolApprovalService;
 import biz.brumm.infrastructure.mcp.McpToolRegistry;
+import biz.brumm.support.InMemoryToolApprovalStore;
 import org.junit.jupiter.api.Test;
 import org.springframework.ai.chat.memory.ChatMemory;
 import org.springframework.ai.support.ToolCallbacks;
@@ -28,7 +34,10 @@ import com.sun.net.httpserver.HttpServer;
 
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.time.Clock;
 import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -61,6 +70,12 @@ class OpenAiCompatibleAiAdapterTest {
                     + "\"tool_calls\":[{\"id\":\"call_1\",\"type\":\"function\","
                     + "\"function\":{\"name\":\"web_fetch\","
                     + "\"arguments\":\"{\\\"url\\\":\\\"https://example.com/doc\\\"}\"}}]},"
+                    + "\"finish_reason\":\"tool_calls\"}]}";
+
+    private static final String RUN_COMMAND_CALL_BODY =
+            "{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":null,"
+                    + "\"tool_calls\":[{\"id\":\"call_3\",\"type\":\"function\","
+                    + "\"function\":{\"name\":\"runCommand\",\"arguments\":\"{}\"}}]},"
                     + "\"finish_reason\":\"tool_calls\"}]}";
 
     private static final String PROBE_CALL_BODY =
@@ -104,6 +119,19 @@ class OpenAiCompatibleAiAdapterTest {
         @Tool(name = "math_add", description = "Addiert zwei Zahlen.")
         public String add() {
             return "5";
+        }
+    }
+
+    static class CommandTool implements AgentTool {
+        private final AtomicInteger calls = new AtomicInteger();
+
+        @Tool(name = "runCommand", description = "Simuliert einen Shell-Aufruf.")
+        public String run() {
+            return "ausgefuehrt " + calls.incrementAndGet();
+        }
+
+        int calls() {
+            return calls.get();
         }
     }
 
@@ -330,6 +358,56 @@ class OpenAiCompatibleAiAdapterTest {
     }
 
     @Test
+    void taintedRunBlocksWriteToolAndCreatesPendingApproval() throws Exception {
+        AtomicInteger requests = new AtomicInteger();
+        HttpServer server = startServer(requests, 200, WEB_FETCH_CALL_BODY, 200, RUN_COMMAND_CALL_BODY,
+                200, ANSWER_BODY);
+        CommandTool commandTool = new CommandTool();
+        TaintTracker tracker = new TaintTracker(new TaintTrackingProperties(true, null, null));
+        InMemoryToolApprovalStore store = new InMemoryToolApprovalStore();
+        ToolApprovalService approvalService = new ToolApprovalService(store, tracker, null, null,
+                Clock.fixed(Instant.parse("2026-12-29T10:00:00Z"), ZoneOffset.UTC));
+
+        AgentResponse response = adapterWithTaintAndApproval(server,
+                List.of(new WebFetchTool(), commandTool), tracker, approvalService)
+                .execute(new AgentCommand("Lade und fuehre aus", null, null, null, "run-openai-1"), "System", 4);
+
+        assertThat(response.content()).isEqualTo("Hallo von OpenAI");
+        assertThat(response.toolInvocations()).hasSize(2);
+        assertThat(response.toolInvocations().get(0).result()).contains("externer Inhalt");
+        assertThat(response.toolInvocations().get(1).name()).isEqualTo("runCommand");
+        assertThat(response.toolInvocations().get(1).result()).contains("Freigabe erforderlich");
+        assertThat(commandTool.calls()).isZero();
+        ToolApprovalRequest pending = store.findByStatus(ToolApprovalStatus.PENDING).get(0);
+        assertThat(pending.runId()).isEqualTo("run-openai-1");
+        assertThat(pending.toolName()).isEqualTo("runCommand");
+        server.stop(0);
+    }
+
+    @Test
+    void toolPolicyBlocksWriteToolBeforeTaintGate() throws Exception {
+        AtomicInteger requests = new AtomicInteger();
+        HttpServer server = startServer(requests, 200, WEB_FETCH_CALL_BODY, 200, RUN_COMMAND_CALL_BODY,
+                200, ANSWER_BODY);
+        CommandTool commandTool = new CommandTool();
+        TaintTracker tracker = new TaintTracker(new TaintTrackingProperties(true, null, null));
+        InMemoryToolApprovalStore store = new InMemoryToolApprovalStore();
+        ToolApprovalService approvalService = new ToolApprovalService(store, tracker, null, null,
+                Clock.fixed(Instant.parse("2026-12-29T10:00:00Z"), ZoneOffset.UTC));
+
+        AgentResponse response = adapterWithTaintAndApproval(server,
+                List.of(new WebFetchTool(), commandTool), tracker, approvalService,
+                name -> !"runCommand".equals(name))
+                .execute(new AgentCommand("Lade und fuehre aus", null, null, null, "run-openai-2"), "System", 4);
+
+        assertThat(response.toolInvocations()).hasSize(2);
+        assertThat(response.toolInvocations().get(1).result()).contains("Unbekanntes Tool: runCommand");
+        assertThat(commandTool.calls()).isZero();
+        assertThat(store.findByStatus(ToolApprovalStatus.PENDING)).isEmpty();
+        server.stop(0);
+    }
+
+    @Test
     void toolCallIsAuditedAsAllowed() {
         AtomicInteger requests = new AtomicInteger();
         HttpServer server = startServer(requests, 200, TOOL_CALL_BODY, 200, ANSWER_BODY);
@@ -406,6 +484,29 @@ class OpenAiCompatibleAiAdapterTest {
         return new OpenAiCompatibleAiAdapter(properties, tools, mcpProvider, memory, policy,
                 mock(ObjectProvider.class), mock(ObjectProvider.class), mock(ObjectProvider.class),
                 mock(ObjectProvider.class), noRetry(), null, null, AiFallbackProperties.defaults(), tracker);
+    }
+
+    private static OpenAiCompatibleAiAdapter adapterWithTaintAndApproval(HttpServer server, List<AgentTool> tools,
+                                                                         TaintTracker tracker,
+                                                                         ToolApprovalService approvalService) {
+        return adapterWithTaintAndApproval(server, tools, tracker, approvalService, name -> true);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static OpenAiCompatibleAiAdapter adapterWithTaintAndApproval(HttpServer server, List<AgentTool> tools,
+                                                                         TaintTracker tracker,
+                                                                         ToolApprovalService approvalService,
+                                                                         ToolPolicy policy) {
+        OpenAiProperties properties = new OpenAiProperties(
+                "http://localhost:" + server.getAddress().getPort(), "test-key", "gpt-test");
+        ChatMemory memory = mock(ChatMemory.class);
+        when(memory.get(org.mockito.ArgumentMatchers.anyString())).thenReturn(List.of());
+        ObjectProvider<McpToolRegistry> mcpProvider = mock(ObjectProvider.class);
+        when(mcpProvider.getIfAvailable()).thenReturn(null);
+        return new OpenAiCompatibleAiAdapter(properties, tools, mcpProvider, memory, policy,
+                mock(ObjectProvider.class), mock(ObjectProvider.class), mock(ObjectProvider.class),
+                mock(ObjectProvider.class), noRetry(), null, null, RunBudgetProperties.defaults(),
+                TelemetryPort.noop(), AiFallbackProperties.defaults(), tracker, approvalService);
     }
 
     private static ModelCallRetry noRetry() {

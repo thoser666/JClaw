@@ -3,6 +3,7 @@ package biz.brumm.infrastructure.adapter.in.web;
 import biz.brumm.domain.model.RunBudgetKind;
 import biz.brumm.domain.service.AgentLoopLimitExceededException;
 import biz.brumm.domain.service.RunBudgetExceededException;
+import biz.brumm.domain.service.ToolApprovalException;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -35,6 +36,18 @@ class GlobalExceptionHandlerTest {
                 .containsEntry("limit", "100")
                 .containsEntry("used", "120")
                 .containsEntry("error", exception.getMessage());
+    }
+
+    @Test
+    void handlesToolApprovalErrorsAsNotFoundOrConflict() {
+        ResponseEntity<Map<String, String>> missing =
+                handler.handleToolApproval(new ToolApprovalException("nicht gefunden", true));
+        ResponseEntity<Map<String, String>> conflict =
+                handler.handleToolApproval(new ToolApprovalException("abgelaufen", false));
+
+        assertThat(missing.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+        assertThat(conflict.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+        assertThat(conflict.getBody()).containsEntry("error", "abgelaufen");
     }
 
     @Test

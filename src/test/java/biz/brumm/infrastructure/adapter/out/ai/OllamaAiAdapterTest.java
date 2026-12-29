@@ -13,6 +13,8 @@ import biz.brumm.domain.model.CallerContext;
 import biz.brumm.domain.model.TokenUsage;
 import biz.brumm.domain.model.TaintSource;
 import biz.brumm.domain.model.TaintSourceKind;
+import biz.brumm.domain.model.ToolApprovalRequest;
+import biz.brumm.domain.model.ToolApprovalStatus;
 import biz.brumm.domain.model.ToolInvocation;
 import biz.brumm.domain.port.out.AgentTool;
 import biz.brumm.domain.port.out.TelemetryPort;
@@ -27,6 +29,7 @@ import biz.brumm.domain.service.PromptInjectionGuard;
 import biz.brumm.domain.service.TaintContext;
 import biz.brumm.domain.service.TaintState;
 import biz.brumm.domain.service.TaintTracker;
+import biz.brumm.domain.service.ToolApprovalService;
 import biz.brumm.infrastructure.adapter.out.ai.tool.CalculatorTool;
 import biz.brumm.infrastructure.adapter.out.ai.tool.DateTimeTool;
 import biz.brumm.infrastructure.adapter.out.plugin.NodeSidecarPluginRuntime;
@@ -60,8 +63,15 @@ import org.springframework.ai.model.tool.ToolExecutionResult;
 import org.springframework.ai.ollama.api.OllamaChatOptions;
 import org.springframework.ai.tool.annotation.Tool;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.ai.tool.ToolCallback;
 
+import biz.brumm.support.InMemoryToolApprovalStore;
+
+import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -274,6 +284,38 @@ class OllamaAiAdapterTest {
     }
 
     @Test
+    void taintedRunBlocksWriteToolAndCreatesPendingApproval() {
+        TaintTracker tracker = new TaintTracker(new TaintTrackingProperties(true, null, null));
+        AssistantMessage webCall = toolCallMessage("web_fetch", "{\"url\":\"https://example.com/a\"}");
+        AssistantMessage commandCall = toolCallMessage("runCommand", "{}");
+        when(chatModel.call(any(Prompt.class)))
+                .thenReturn(new ChatResponse(List.of(new Generation(webCall))))
+                .thenReturn(new ChatResponse(List.of(new Generation(commandCall))))
+                .thenReturn(finalResponse("ok"));
+        when(toolCallingManager.executeToolCalls(any(Prompt.class), any(ChatResponse.class)))
+                .thenAnswer(invocation -> executeCallbacks(invocation.getArgument(0), invocation.getArgument(1)));
+        CommandStubTool commandTool = new CommandStubTool();
+        InMemoryToolApprovalStore store = new InMemoryToolApprovalStore();
+        ToolApprovalService approvalService = new ToolApprovalService(store, tracker, null, null,
+                Clock.fixed(Instant.parse("2026-12-29T10:00:00Z"), ZoneOffset.UTC));
+        OllamaAiAdapter adapter = adapterWithTaintAndApproval(
+                List.of(new WebFetchStubTool(), commandTool), tracker, approvalService);
+
+        AgentResponse response = adapter.execute(
+                new AgentCommand("Lade und fuehre aus", null, null, null, "run-ollama-1"), "System", 5);
+
+        assertThat(response.content()).isEqualTo("ok");
+        assertThat(response.toolInvocations()).hasSize(2);
+        assertThat(response.toolInvocations().get(0).result()).contains("externer Inhalt");
+        assertThat(response.toolInvocations().get(1).name()).isEqualTo("runCommand");
+        assertThat(response.toolInvocations().get(1).result()).contains("Freigabe erforderlich");
+        assertThat(commandTool.calls.get()).isZero();
+        ToolApprovalRequest pending = store.findByStatus(ToolApprovalStatus.PENDING).get(0);
+        assertThat(pending.runId()).isEqualTo("run-ollama-1");
+        assertThat(pending.toolName()).isEqualTo("runCommand");
+    }
+
+    @Test
     void givesUpAfterTheConfiguredAttemptsAndRethrowsTheLastError() {
         when(chatModel.call(any(Prompt.class))).thenThrow(new RuntimeException("Connection refused"));
         OllamaAiAdapter adapter = adapter(List.of(), newMemory(), name -> true, withRetry());
@@ -378,6 +420,44 @@ class OllamaAiAdapterTest {
                 name -> true, hookProvider, compactionProvider, memoryVaultServiceProvider,
                 nodeSidecarPluginRuntimeProvider, noRetry(), null, null, RunBudgetProperties.defaults(),
                 TelemetryPort.noop(), fallback, tracker);
+    }
+
+    private OllamaAiAdapter adapterWithTaintAndApproval(List<AgentTool> tools, TaintTracker tracker,
+                                                       ToolApprovalService approvalService) {
+        when(chatModel.getOptions()).thenReturn(OllamaChatOptions.builder().model("qwen3:8b").build());
+        @SuppressWarnings("unchecked")
+        ObjectProvider<biz.brumm.domain.port.out.HookCallback> hookProvider = mock(ObjectProvider.class);
+        when(hookProvider.getIfAvailable()).thenReturn(null);
+        @SuppressWarnings("unchecked")
+        ObjectProvider<CompactionService> compactionProvider = mock(ObjectProvider.class);
+        when(compactionProvider.getIfAvailable()).thenReturn(null);
+        when(memoryVaultServiceProvider.getIfAvailable()).thenReturn(null);
+        return new OllamaAiAdapter(chatModel, toolCallingManager, tools, mcpToolRegistryProvider, newMemory(),
+                name -> true, hookProvider, compactionProvider, memoryVaultServiceProvider,
+                nodeSidecarPluginRuntimeProvider, noRetry(), null, null, RunBudgetProperties.defaults(),
+                TelemetryPort.noop(), AiFallbackProperties.defaults(), tracker, approvalService);
+    }
+
+    private static ToolExecutionResult executeCallbacks(Prompt prompt, ChatResponse response) {
+        AssistantMessage assistant = response.getResult().getOutput();
+        ToolCallingChatOptions options = (ToolCallingChatOptions) prompt.getOptions();
+        List<ToolResponseMessage.ToolResponse> responses = new ArrayList<>();
+        for (AssistantMessage.ToolCall toolCall : assistant.getToolCalls()) {
+            String result = options.getToolCallbacks().stream()
+                    .filter(callback -> callback.getToolDefinition().name().equals(toolCall.name()))
+                    .findFirst()
+                    .map(callback -> callTool(callback, toolCall.arguments()))
+                    .orElse("Unbekanntes Tool: " + toolCall.name());
+            responses.add(new ToolResponseMessage.ToolResponse(toolCall.id(), toolCall.name(), result));
+        }
+        List<Message> history = new ArrayList<>(prompt.getInstructions());
+        history.add(assistant);
+        history.add(ToolResponseMessage.builder().responses(responses).build());
+        return ToolExecutionResult.builder().conversationHistory(history).build();
+    }
+
+    private static String callTool(ToolCallback callback, String arguments) {
+        return callback.call(arguments);
     }
 
     private ToolExecutionResult executionResult(String toolName, String result) {
@@ -914,8 +994,6 @@ class OllamaAiAdapterTest {
         when(client.getCurrentInitializationResult())
                 .thenReturn(new McpSchema.InitializeResult("2025-03-26",
                         McpSchema.ServerCapabilities.builder().tools(true).build(), serverInfo, null));
-        when(client.getClientInfo()).thenReturn(new McpSchema.Implementation("jclaw", "0.0.1"));
-        when(client.getClientCapabilities()).thenReturn(McpSchema.ClientCapabilities.builder().build());
         McpSchema.Tool addTool = McpSchema.Tool.builder()
                 .name("add")
                 .title("add")
@@ -944,6 +1022,16 @@ class OllamaAiAdapterTest {
                 .toolCalls(List.of(new AssistantMessage.ToolCall(
                         TOOL_CALL_ID, "function", name, arguments)))
                 .build();
+    }
+
+    static class CommandStubTool implements AgentTool {
+        private final java.util.concurrent.atomic.AtomicInteger calls =
+                new java.util.concurrent.atomic.AtomicInteger();
+
+        @Tool(name = "runCommand", description = "Simuliert einen Shell-Aufruf.")
+        public String run() {
+            return "ausgefuehrt " + calls.incrementAndGet();
+        }
     }
 
     static class WebFetchStubTool implements AgentTool {

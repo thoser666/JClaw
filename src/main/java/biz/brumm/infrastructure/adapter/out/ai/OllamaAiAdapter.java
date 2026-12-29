@@ -24,6 +24,7 @@ import biz.brumm.domain.service.PromptInjectionGuard;
 import biz.brumm.domain.service.RunBudgetContext;
 import biz.brumm.domain.service.TaintContext;
 import biz.brumm.domain.service.TaintTracker;
+import biz.brumm.domain.service.ToolApprovalService;
 import biz.brumm.config.AiFallbackProperties;
 import biz.brumm.config.RunBudgetProperties;
 import biz.brumm.infrastructure.adapter.out.plugin.NodeSidecarPluginRuntime;
@@ -57,6 +58,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
 
@@ -90,7 +92,9 @@ public class OllamaAiAdapter implements AiProviderPort {
     private final TelemetryPort telemetry;
     private final AiFallbackProperties aiFallbackProperties;
     private final TaintTracker taintTracker;
+    private final ToolApprovalService approvalService;
     private final Set<String> mcpToolNames;
+    private final Set<String> mcpReadOnlyNames;
     /** Letzte gemessene Prompt-Größe je Konversation: die echte Token-Last für die Compaction. */
     private final Map<String, Integer> measuredPromptSizes = new ConcurrentHashMap<>();
 
@@ -145,7 +149,7 @@ public class OllamaAiAdapter implements AiProviderPort {
         this(chatModel, toolCallingManager, tools, mcpToolRegistry, chatMemory, toolPolicy,
                 hookCallbackProvider, compactionServiceProvider, memoryVaultServiceProvider,
                 nodeSidecarPluginRuntimeProvider, modelCallRetry, promptInjectionGuard, null,
-                RunBudgetProperties.defaults(), TelemetryPort.noop(), aiFallbackProperties, null);
+                RunBudgetProperties.defaults(), TelemetryPort.noop(), aiFallbackProperties, null, null);
     }
 
     @SuppressWarnings({"deprecation", "java:S1874"})
@@ -160,7 +164,7 @@ public class OllamaAiAdapter implements AiProviderPort {
         this(chatModel, toolCallingManager, tools, mcpToolRegistry, chatMemory, toolPolicy,
                 hookCallbackProvider, compactionServiceProvider, memoryVaultServiceProvider,
                 nodeSidecarPluginRuntimeProvider, modelCallRetry, promptInjectionGuard, auditService,
-                runBudgetProperties, TelemetryPort.noop(), AiFallbackProperties.defaults(), null);
+                runBudgetProperties, TelemetryPort.noop(), AiFallbackProperties.defaults(), null, null);
     }
 
     @SuppressWarnings({"deprecation", "java:S1874"})
@@ -176,7 +180,7 @@ public class OllamaAiAdapter implements AiProviderPort {
         this(chatModel, toolCallingManager, tools, mcpToolRegistry, chatMemory, toolPolicy,
                 hookCallbackProvider, compactionServiceProvider, memoryVaultServiceProvider,
                 nodeSidecarPluginRuntimeProvider, modelCallRetry, promptInjectionGuard, auditService,
-                runBudgetProperties, telemetry, AiFallbackProperties.defaults(), null);
+                runBudgetProperties, telemetry, AiFallbackProperties.defaults(), null, null);
     }
 
     public OllamaAiAdapter(ChatModel chatModel, ToolCallingManager toolCallingManager, List<AgentTool> tools,
@@ -191,7 +195,23 @@ public class OllamaAiAdapter implements AiProviderPort {
         this(chatModel, toolCallingManager, tools, mcpToolRegistry, chatMemory, toolPolicy,
                 hookCallbackProvider, compactionServiceProvider, memoryVaultServiceProvider,
                 nodeSidecarPluginRuntimeProvider, modelCallRetry, promptInjectionGuard, auditService,
-                runBudgetProperties, telemetry, AiFallbackProperties.defaults(), taintTracker);
+                runBudgetProperties, telemetry, AiFallbackProperties.defaults(), taintTracker, null);
+    }
+
+    public OllamaAiAdapter(ChatModel chatModel, ToolCallingManager toolCallingManager, List<AgentTool> tools,
+                           ObjectProvider<McpToolRegistry> mcpToolRegistry, ChatMemory chatMemory,
+                           ToolPolicy toolPolicy, ObjectProvider<HookCallback> hookCallbackProvider,
+                           ObjectProvider<CompactionService> compactionServiceProvider,
+                           ObjectProvider<MemoryVaultService> memoryVaultServiceProvider,
+                           ObjectProvider<NodeSidecarPluginRuntime> nodeSidecarPluginRuntimeProvider,
+                           ModelCallRetry modelCallRetry, PromptInjectionGuard promptInjectionGuard,
+                           AuditService auditService, RunBudgetProperties runBudgetProperties,
+                           TelemetryPort telemetry, AiFallbackProperties aiFallbackProperties,
+                           TaintTracker taintTracker) {
+        this(chatModel, toolCallingManager, tools, mcpToolRegistry, chatMemory, toolPolicy,
+                hookCallbackProvider, compactionServiceProvider, memoryVaultServiceProvider,
+                nodeSidecarPluginRuntimeProvider, modelCallRetry, promptInjectionGuard, auditService,
+                runBudgetProperties, telemetry, aiFallbackProperties, taintTracker, null);
     }
 
     @org.springframework.beans.factory.annotation.Autowired
@@ -205,7 +225,7 @@ public class OllamaAiAdapter implements AiProviderPort {
                            ModelCallRetry modelCallRetry, PromptInjectionGuard promptInjectionGuard,
                            AuditService auditService, RunBudgetProperties runBudgetProperties,
                            TelemetryPort telemetry, AiFallbackProperties aiFallbackProperties,
-                           TaintTracker taintTracker) {
+                           TaintTracker taintTracker, ToolApprovalService approvalService) {
         this.chatModel = chatModel;
         this.toolCallingManager = toolCallingManager;
         this.chatMemory = chatMemory;
@@ -222,9 +242,12 @@ public class OllamaAiAdapter implements AiProviderPort {
         this.aiFallbackProperties = aiFallbackProperties == null
                 ? AiFallbackProperties.defaults() : aiFallbackProperties;
         this.taintTracker = taintTracker == null ? TaintTracker.disabled() : taintTracker;
+        this.approvalService = approvalService;
         List<ToolCallback> callbacks = new ArrayList<>(List.of(ToolCallbacks.from(tools.toArray())));
         McpToolRegistry mcpRegistry = mcpToolRegistry.getIfAvailable();
         List<ToolCallback> mcpCallbacks = mcpRegistry == null ? List.of() : mcpRegistry.toolCallbacks();
+        Set<String> readOnlyNames = mcpRegistry == null ? null : mcpRegistry.readOnlyToolNames();
+        this.mcpReadOnlyNames = readOnlyNames == null ? Set.of() : readOnlyNames;
         callbacks.addAll(mcpCallbacks);
         this.mcpToolNames = mcpCallbacks.stream()
                 .map(callback -> callback.getToolDefinition().name())
@@ -234,8 +257,13 @@ public class OllamaAiAdapter implements AiProviderPort {
             callbacks.addAll(pluginRuntime.toolCallbacks());
         }
         this.toolCallbacks = filterByPolicy(callbacks, toolPolicy).stream()
-                .map(callback -> (ToolCallback) new BudgetedToolCallback(callback, this.telemetry))
+                .map(callback -> (ToolCallback) new BudgetedToolCallback(callback, this.telemetry,
+                        this.approvalService, isMcpReadOnly(callback)))
                 .toList();
+    }
+
+    private boolean isMcpReadOnly(ToolCallback callback) {
+        return this.mcpReadOnlyNames.contains(callback.getToolDefinition().name());
     }
 
     private List<ToolCallback> filterByPolicy(List<ToolCallback> callbacks, ToolPolicy toolPolicy) {
@@ -259,8 +287,9 @@ public class OllamaAiAdapter implements AiProviderPort {
         CallerContext caller = command.caller() != null
                 ? command.caller() : CallerContextHolder.currentOrDefault();
         CallerContextHolder.Scope callerScope = CallerContextHolder.activate(caller);
+        String effectiveRunId = command.runId() == null ? UUID.randomUUID().toString() : command.runId();
         TaintContext.Scope taintScope = taintTracker.isEnabled()
-                ? TaintContext.activate(TaintContext.inheritCurrent()) : null;
+                ? TaintContext.activate(TaintContext.inheritCurrent(), effectiveRunId) : null;
         try {
         if (promptInjectionGuard != null) {
             PromptInjectionGuard.CheckResult promptCheck =

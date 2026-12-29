@@ -11,20 +11,24 @@ import io.modelcontextprotocol.spec.McpClientTransport;
 import io.modelcontextprotocol.spec.McpSchema;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.ai.mcp.McpConnectionInfo;
-import org.springframework.ai.mcp.SyncMcpToolCallbackProvider;
+import org.springframework.ai.mcp.SyncMcpToolCallback;
 import org.springframework.ai.tool.ToolCallback;
 import org.springframework.ai.util.JacksonUtils;
 
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Hält die Verbindungen zu den konfigurierten MCP-Servern und stellt deren Tools als
  * Spring-AI-{@link ToolCallback}s bereit. Die Modell-seitigen Tool-Namen werden mit dem
  * bereinigten Server-Namen präfigiert ({@code <server>_<tool>}).
+ *
+ * <p>Tools mit {@code readOnlyHint=true} werden als read-only gemeldet (Issue #61); alle
+ * anderen MCP-Tools gelten fail-closed als schreibend.</p>
  */
 public final class McpToolRegistry implements AutoCloseable {
 
@@ -36,14 +40,42 @@ public final class McpToolRegistry implements AutoCloseable {
 
     private final List<McpSyncClient> clients;
     private final List<ToolCallback> toolCallbacks;
+    private final Set<String> readOnlyToolNames;
 
     public McpToolRegistry(List<McpSyncClient> clients) {
         this.clients = List.copyOf(clients);
-        SyncMcpToolCallbackProvider provider = SyncMcpToolCallbackProvider.builder()
-                .mcpClients(clients)
-                .toolNamePrefixGenerator(this::prefixedToolName)
-                .build();
-        this.toolCallbacks = List.of(provider.getToolCallbacks());
+        List<ToolCallback> callbacks = new ArrayList<>();
+        Set<String> readOnly = new LinkedHashSet<>();
+        for (McpSyncClient client : this.clients) {
+            registerClientTools(client, callbacks, readOnly);
+        }
+        this.toolCallbacks = List.copyOf(callbacks);
+        this.readOnlyToolNames = Set.copyOf(readOnly);
+    }
+
+    private void registerClientTools(McpSyncClient client, List<ToolCallback> callbacks, Set<String> readOnly) {
+        McpSchema.ListToolsResult result = client.listTools();
+        List<McpSchema.Tool> tools = result == null || result.tools() == null ? List.of() : result.tools();
+        for (McpSchema.Tool tool : tools) {
+            String prefixedName = sanitize(serverName(client)) + "_" + sanitize(tool.name());
+            callbacks.add(SyncMcpToolCallback.builder()
+                    .mcpClient(client)
+                    .tool(tool)
+                    .prefixedToolName(prefixedName)
+                    .build());
+            if (tool.annotations() != null && Boolean.TRUE.equals(tool.annotations().readOnlyHint())) {
+                readOnly.add(prefixedName);
+            }
+        }
+    }
+
+    private static String serverName(McpSyncClient client) {
+        McpSchema.InitializeResult init = client.getCurrentInitializationResult();
+        if (init != null && init.serverInfo() != null
+                && init.serverInfo().name() != null && !init.serverInfo().name().isBlank()) {
+            return init.serverInfo().name();
+        }
+        return FALLBACK_SERVER_NAME;
     }
 
     /**
@@ -93,6 +125,11 @@ public final class McpToolRegistry implements AutoCloseable {
         return toolCallbacks;
     }
 
+    /** Namen der MCP-Tools, die der Server ausdruecklich als read-only gekennzeichnet hat. */
+    public Set<String> readOnlyToolNames() {
+        return readOnlyToolNames;
+    }
+
     @Override
     public void close() {
         for (McpSyncClient client : clients) {
@@ -102,17 +139,6 @@ public final class McpToolRegistry implements AutoCloseable {
                 log.warn("MCP-Client konnte nicht geschlossen werden.", ex);
             }
         }
-    }
-
-    private String prefixedToolName(McpConnectionInfo connection, McpSchema.Tool tool) {
-        String serverName = FALLBACK_SERVER_NAME;
-        if (connection.initializeResult() != null && connection.initializeResult().serverInfo() != null) {
-            String infoName = connection.initializeResult().serverInfo().name();
-            if (infoName != null && !infoName.isBlank()) {
-                serverName = infoName;
-            }
-        }
-        return sanitize(serverName) + "_" + sanitize(tool.name());
     }
 
     static String sanitize(String value) {

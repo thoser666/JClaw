@@ -24,7 +24,7 @@ Aufgebaut ist die Anwendung strikt **hexagonal** (Ports and Adapters): Die Kern-
 | **Kanäle** | 13 Adapter: Telegram, Slack, Discord, WhatsApp, E-Mail, IRC, Mattermost, Google Chat, Feishu, Synology Chat, X, ClickClack, Buzz (Nostr) |
 | **Steuerung** | Control-UI ohne Build-Schritt, 125 REST-Endpoints, Browser-Relais, Computer Use, Talk |
 | **Sicherheit** | Deny-by-Default für alle mächtigen Features, API-Token-Auth, Start-Gate plus Audit-Log für Fernsteuerung |
-| **Qualität** | über 1590 Tests, Konformitätstest auf die API-Oberfläche, CI bei jedem Push und Pull Request |
+| **Qualität** | über 1620 Tests, Konformitätstest auf die API-Oberfläche, CI bei jedem Push und Pull Request |
 
 ## Schnellstart
 
@@ -453,7 +453,7 @@ jclaw.agent.webtool.max-search-results=5
 
 Das Konversations-Memory wird über Spring JDBC in einer eingebetteten **H2-Datenbank** gespeichert:
 
-* Das Tabellenschema liegt als Flyway-Migration in `src/main/resources/db/migration` (`V1__baseline.sql` mit den Tabellen `chat_message`, `session`, `channel`, `channel_binding`, `channel_message` und weiteren; `V2__session_token_usage.sql` ergänzt die Token-Zähler der Session; `V3__audit_ledger.sql` legt `audit_event` und `audit_anchor` für das Audit-Ledger an).
+* Das Tabellenschema liegt als Flyway-Migration in `src/main/resources/db/migration` (`V1__baseline.sql` mit den Tabellen `chat_message`, `session`, `channel`, `channel_binding`, `channel_message` und weiteren; `V2__session_token_usage.sql` ergänzt die Token-Zähler der Session; `V3__audit_ledger.sql` legt `audit_event` und `audit_anchor` für das Audit-Ledger an; `V5__run_history_and_recovery.sql` ergänzt Run-History und Automation-Claims; `V6__tool_approvals.sql` legt `tool_approval` für Operator-Freigaben an).
 * Die Datenbankdatei wird beim ersten Start automatisch unter `./data/jclaw.mv.db` angelegt (Ordner `data/` ist in `.gitignore` ausgenommen).
 * `JdbcChatMemoryRepository` serialisiert alle Spring-AI-Message-Typen (System, User, Assistant inkl. Tool-Calls, Tool-Response) als JSON in die Spalte `message_json`.
 * Ein Neustart der Anwendung stellt den Gesprächsverlauf einer `contextId` automatisch wieder her.
@@ -820,6 +820,10 @@ Zusätzlich zur Agent-API stehen Gateway-Endpoints zur Verfügung:
 | `/api/v1/run-history` | GET | Run-Trajektorien auflisten (optional `sessionId`, `limit`) |
 | `/api/v1/run-history/{runId}` | GET | Einzelne Trajektorie inklusive Tool-Aufrufen und Status |
 | `/api/v1/run-history/automations` | GET | Automation-Claims (Cron-Jobs, Follow-ups) mit Status, z. B. `INTERRUPTED` nach Neustart |
+| `/api/v1/tool-approvals` | GET | Offene Operator-Freigaben fuer schreibende Tool-Aufrufe in tainted Laeufen (Issue #61) |
+| `/api/v1/tool-approvals/{id}` | GET | Einzelne Freigabeanfrage inklusive Status, Ablaufzeit und Taint-Quellen |
+| `/api/v1/tool-approvals/{id}/approve` | POST | Freigabeanfrage durch Operator freigeben (single-use, wirkt nur fuer gebundenen Lauf/Tool/Argument-Hash) |
+| `/api/v1/tool-approvals/{id}/reject` | POST | Freigabeanfrage durch Operator ablehnen (blockiert den Aufruf fail-closed) |
 | `/api/v1/cron-jobs` | GET | Alle Cron-Jobs auflisten |
 | `/api/v1/cron-jobs` | POST | Neuen Cron-Job erstellen (`{"name": "...", "cronExpression": "0 */6 * * *", "prompt": "..."}`) |
 | `/api/v1/cron-jobs/{id}` | GET | Einzelnen Cron-Job abfragen |
@@ -897,11 +901,16 @@ jclaw.security.taint-tracking.approval-ttl=5m
 # jclaw.security.taint-tracking.write-tools=myWriteTool
 ```
 
-* **Laufbezogener Kontext:** Der `TaintContext` haengt threadgebunden am aktiven Lauf (wie `RunBudgetContext`) und wird an Sub-Agenten vererbt. Ein Lauf bleibt bis zu seinem Ende tainted.
+* **Laufbezogener Kontext:** Der `TaintContext` haengt threadgebunden am aktiven Lauf (wie `RunBudgetContext`) und wird an Sub-Agenten vererbt. Jeder Lauf ist ueber seine `runId` an Freigaben gebunden; ein Lauf bleibt bis zu seinem Ende tainted.
 * **Quellen:** Ergebnisse von `web_fetch` und `web_search` (jedes nicht-leere Ergebnis, auch Fehlermeldungen), Ergebnisse von MCP-Tools (auch Fehlermeldungen) sowie eingehende Kanal-Inhalte aus `ChannelService.handleInbound`, die in einen aktiven Lauf gelangen. Lokale Nutzer-Prompts, System-Prompts und lokale Read-only-Tools (`readFile`, `listDirectory`, `glob`, `grep`, `calculate`, `getCurrentDateTime`) markieren den Lauf nicht.
 * **Weitergabe:** Taint bleibt ueber mehrere Tool-Runden, Modell-Retries und Provider-Fallback (P4-32) erhalten und wird an Sub-Agenten vererbt.
 * **Protokoll:** Pro Lauf werden Art, Toolname, Zeitstempel und eine gekuerzte, ueber den `CredentialLeakGuard` redigierte Referenz (z. B. URL-Host, Channel-ID, MCP-Toolname) gespeichert; der vollstaendige externe Inhalt wird nicht Teil des Taint-Protokolls.
-* **Grenzen:** Es gibt kein Token-genaues Datenfluss-Tracking durch das Modell. Das Taint-Tracking ersetzt keine Tool-Policies, Sandbox-Regeln, Hooks oder den Prompt-Injection-Schutz. Die zusaetzliche Operator-Freigabe fuer schreibende Tools in tainted Laeufen folgt in einem eigenen Schritt zu Issue #61.
+* **Schreibende Tools:** In einem tainted Lauf gelten `runCommand`, `writeFile`, `apply_patch`, `create_goal`, `update_goal`, alle mit `write-tools` konfigurierten Zusatztools, MCP-Tools ohne `readOnlyHint=true` und unbekannte Tools fail-closed als schreibend. Read-only bleiben `web_fetch`, `web_search`, `readFile`, `listDirectory`, `glob`, `grep`, `calculate`, `getCurrentDateTime` sowie MCP-Tools mit `readOnlyHint=true`; sie laufen ohne Freigabe. In einem nicht tainted Lauf laufen schreibende Tools wie bisher ohne Freigabe.
+* **Freigabe-Gate:** Der Gate sitzt zentral im Tool-Callback beider Provider-Adapter (`OllamaAiAdapter`, `OpenAiCompatibleAiAdapter`) und prueft vor jeder Nebenwirkung. Ist der Lauf tainted und das Tool schreibend, wird der Aufruf nicht ausgefuehrt; stattdessen entsteht eine persistente Anfrage (Tabelle `tool_approval`, Migration `V6__tool_approvals.sql`) mit ID, `runId`, Toolname, SHA-256-Argument-Hash, redigierter/gekuerzter Argument-Zusammenfassung, Taint-Quellen, Ablaufzeit und Status `PENDING`. Das Modell bekommt eine Meldung mit Freigabe-ID. Eine offene Anfrage fuer denselben Lauf/Tool/Hash wird wiederverwendet.
+* **Operator-Endpunkte:** `GET /api/v1/tool-approvals` listet offene Anfragen, `GET /api/v1/tool-approvals/{id}` liefert eine Anfrage, `POST /api/v1/tool-approvals/{id}/approve` und `POST /api/v1/tool-approvals/{id}/reject` entscheiden sie. Es gelten die bestehenden Auth-Regeln (`jclaw.auth.enabled=true` schuetzt `/api/**` mit API-Token). Eine Freigabe gilt nur fuer genau diesen `runId`, Toolnamen und Argument-Hash und ist single-use: Abgelaufene, abgelehnte, fremde oder bereits verwendete Freigaben blockieren fail-closed. `PENDING`- und `APPROVED`-Anfragen ueberleben einen Neustart, werden aber nie automatisch ausgefuehrt; eine gueltige Operator-Entscheidung und ein erneuter identischer Tool-Aufruf im selben Lauf sind noetig.
+* **Vorrang:** Tool-Policy, `CallerContext` (P4-31), Sandbox-Regeln, `before_tool_call`-Hooks, Lauf-Budget und Prompt-Injection-Blockade greifen weiterhin zuerst; eine Taint-Freigabe hebt keine dieser Grenzen auf und schaltet keine zusaetzlichen Tools frei.
+* **Audit:** Ereignisse `taint.approval_requested`, `taint.approval_granted`, `taint.approval_rejected`, `taint.approval_expired`, `taint.tool_blocked` und `taint.tool_executed` protokollieren Anfrage, Entscheidung, Ablauf, Blockade und Ausfuehrung mit Quelle, Toolname, Argument-Hash, Status und Ergebnis. Argumente erscheinen nur als Hash und redigierte, gekuerzte Zusammenfassung; der vollstaendige externe Inhalt und Secrets werden nicht protokolliert.
+* **Grenzen:** Es gibt kein Token-genaues Datenfluss-Tracking durch das Modell. Das Taint-Tracking ersetzt keine Tool-Policies, Sandbox-Regeln, Hooks oder den Prompt-Injection-Schutz.
 * **No-op bei `enabled=false`:** Laeufe werden nicht markiert; bestehendes Verhalten bleibt unveraendert.
 
 ### Audit-Ledger (Issue #51)
@@ -916,7 +925,7 @@ jclaw.security.audit.retention-days=30
 
 * **Hash-Kette:** Jedes Ereignis hat eine lueckenlose Sequenz (`sequence`), den `prev_hash` des Vorgaengers und einen `entry_hash` (SHA-256 ueber die kanonisch, laengenpraefixierte Kodierung aller Felder). Parallele Appends werden ueber eine Transaktion mit `SELECT ... FOR UPDATE` auf der Anchor-Zeile serialisiert und sind konfliktfrei.
 * **Anchor:** Die Tabelle `audit_anchor` haelt das Kettenende (`last_sequence`, `last_hash`) und die Retention-Grenze (`pruned_through_sequence`, `pruned_through_hash`). Die Verifikation erkennt geaenderte Ereignisse, geloeschte Ereignisse in der Mitte, Sequenzluecken, Umordnungen und ein Abschneiden am Ende; eine bereinigte Kette bleibt ab der Retention-Grenze weiter pruefbar.
-* **Ereignisse:** `auth.token_created`, `auth.token_deleted`, `auth.failed`, `remote_control.access`, `tool.call` (inkl. Policy-/unbekanntem Tool und Hook-Blockade), `plugin.load` (inkl. Provenance und `before_install`-Hook), `secret_egress.blocked`, `prompt_injection.decision`, `agent.budget_exceeded`, `config.apply`, `channel.binding_created`, `channel.binding_deleted` und `audit.retention`.
+* **Ereignisse:** `auth.token_created`, `auth.token_deleted`, `auth.failed`, `remote_control.access`, `tool.call` (inkl. Policy-/unbekanntem Tool und Hook-Blockade), `plugin.load` (inkl. Provenance und `before_install`-Hook), `secret_egress.blocked`, `prompt_injection.decision`, `agent.budget_exceeded`, `config.apply`, `channel.binding_created`, `channel.binding_deleted`, `audit.retention` sowie `taint.approval_requested`, `taint.approval_granted`, `taint.approval_rejected`, `taint.approval_expired`, `taint.tool_blocked` und `taint.tool_executed`.
 * **Redaktion:** Akteur, Ziel und Metadaten werden ueber den `CredentialLeakGuard` redigiert und gekuerzt. Roh-Tokens, Secrets, vollstaendige Prompts, Nachrichteninhalte, Tool-Argumente/-Ergebnisse werden nie gespeichert; verbotene Metadaten-Schluessel (z. B. `prompt`, `content`, `token`, `secret`) werden verworfen.
 * **Retention:** Aeltere Ereignisse werden als Praefix entfernt; der Anchor bewahrt die Grenze (`pruned_through_*`), die Bereinigung wird als `audit.retention` protokolliert. Die Pruefung laeuft bei aktivierter Retention gedrosselt beim Schreiben und ueber `AuditService.pruneExpired()`.
 * **Schreibfehler:** Schlaegt das Speichern fehl, wird der Fehler geloggt und `record` wirft `AuditWriteException` (HTTP 503); das Ereignis gilt nie als erfolgreich auditiert. Sicherheitskritische Gates wie Remote-Control lehnen den Zugriff dann fail-closed mit 503 ab; beobachtende Pfade nutzen `recordBestEffort` und setzen den Ablauf ohne Erfolgs-Audit fort.

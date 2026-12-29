@@ -16,6 +16,12 @@ public final class AuditEventTypes {
     public static final String CHANNEL_BINDING_CREATED = "channel.binding_created";
     public static final String CHANNEL_BINDING_DELETED = "channel.binding_deleted";
     public static final String AUDIT_RETENTION = "audit.retention";
+    public static final String TAINT_APPROVAL_REQUESTED = "taint.approval_requested";
+    public static final String TAINT_APPROVAL_GRANTED = "taint.approval_granted";
+    public static final String TAINT_APPROVAL_REJECTED = "taint.approval_rejected";
+    public static final String TAINT_APPROVAL_EXPIRED = "taint.approval_expired";
+    public static final String TAINT_TOOL_BLOCKED = "taint.tool_blocked";
+    public static final String TAINT_TOOL_EXECUTED = "taint.tool_executed";
 
     private AuditEventTypes() {
     }
