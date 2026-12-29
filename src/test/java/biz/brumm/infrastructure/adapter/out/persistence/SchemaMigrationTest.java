@@ -36,11 +36,11 @@ class SchemaMigrationTest {
 
         MigrateResult result = flyway(url).migrate();
 
-        // V1 wird nicht erneut ausgeführt (nur Baseline), danach laufen V2 bis V6.
-        assertThat(result.migrationsExecuted).isEqualTo(5);
+        // V1 wird nicht erneut ausgeführt (nur Baseline), danach laufen V2 bis V7.
+        assertThat(result.migrationsExecuted).isEqualTo(6);
         MigrationInfo current = flyway(url).info().current();
         assertThat(current).isNotNull();
-        assertThat(current.getVersion().getVersion()).isEqualTo("6");
+        assertThat(current.getVersion().getVersion()).isEqualTo("7");
         assertThat(current.getState()).isEqualTo(MigrationState.SUCCESS);
 
         assertThat(rowCount(url, "session")).isEqualTo(1);
@@ -56,9 +56,9 @@ class SchemaMigrationTest {
 
         MigrateResult result = flyway(url).migrate();
 
-        assertThat(result.migrationsExecuted).isEqualTo(6);
+        assertThat(result.migrationsExecuted).isEqualTo(7);
         MigrationInfo current = flyway(url).info().current();
-        assertThat(current.getVersion().getVersion()).isEqualTo("6");
+        assertThat(current.getVersion().getVersion()).isEqualTo("7");
         assertThat(current.getState()).isEqualTo(MigrationState.SUCCESS);
 
         assertThat(tableExists(url, "chat_message")).isTrue();
@@ -82,6 +82,9 @@ class SchemaMigrationTest {
         assertThat(tableExists(url, "automation_run")).isTrue();
         // V6 ergaenzt persistente Operator-Freigaben (Issue #61).
         assertThat(tableExists(url, "tool_approval")).isTrue();
+        // V7 ergaenzt persistente MCP-Freigaben (Issue #66).
+        assertThat(tableExists(url, "mcp_server_consent")).isTrue();
+        assertThat(tableExists(url, "mcp_tool_consent")).isTrue();
     }
 
     @Test
@@ -90,16 +93,16 @@ class SchemaMigrationTest {
         createLegacySchema(url);
         insertLegacySession(url, "s-alt", "Alte Sitzung");
 
-        // Steht für eine künftige Schemaänderung, die als V7 ausgeliefert wird.
-        Path v7Dir = Files.createDirectories(dir.resolve("migration-v7"));
-        Files.writeString(v7Dir.resolve("V7__add_cron_owner.sql"),
+        // Steht für eine künftige Schemaänderung, die als V8 ausgeliefert wird.
+        Path v8Dir = Files.createDirectories(dir.resolve("migration-v8"));
+        Files.writeString(v8Dir.resolve("V8__add_cron_owner.sql"),
                 "ALTER TABLE cron_job ADD COLUMN IF NOT EXISTS owner VARCHAR(255);\n");
 
-        MigrateResult result = flyway(url, filesystemLocation(v7Dir)).migrate();
+        MigrateResult result = flyway(url, filesystemLocation(v8Dir)).migrate();
 
-        assertThat(result.migrationsExecuted).isEqualTo(6);
-        assertThat(flyway(url, filesystemLocation(v7Dir)).info().current().getVersion().getVersion())
-                .isEqualTo("7");
+        assertThat(result.migrationsExecuted).isEqualTo(7);
+        assertThat(flyway(url, filesystemLocation(v8Dir)).info().current().getVersion().getVersion())
+                .isEqualTo("8");
         assertThat(columnExists(url, "cron_job", "owner")).isTrue();
         // Die alten Daten überleben die Migration unverändert.
         assertThat(displayNameOf(url, "s-alt")).isEqualTo("Alte Sitzung");

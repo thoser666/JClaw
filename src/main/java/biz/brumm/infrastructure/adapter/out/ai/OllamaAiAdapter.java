@@ -93,6 +93,7 @@ public class OllamaAiAdapter implements AiProviderPort {
     private final AiFallbackProperties aiFallbackProperties;
     private final TaintTracker taintTracker;
     private final ToolApprovalService approvalService;
+    private final McpToolRegistry mcpRegistry;
     private final Set<String> mcpToolNames;
     private final Set<String> mcpReadOnlyNames;
     /** Letzte gemessene Prompt-Größe je Konversation: die echte Token-Last für die Compaction. */
@@ -244,7 +245,7 @@ public class OllamaAiAdapter implements AiProviderPort {
         this.taintTracker = taintTracker == null ? TaintTracker.disabled() : taintTracker;
         this.approvalService = approvalService;
         List<ToolCallback> callbacks = new ArrayList<>(List.of(ToolCallbacks.from(tools.toArray())));
-        McpToolRegistry mcpRegistry = mcpToolRegistry.getIfAvailable();
+        this.mcpRegistry = mcpToolRegistry.getIfAvailable();
         List<ToolCallback> mcpCallbacks = mcpRegistry == null ? List.of() : mcpRegistry.toolCallbacks();
         Set<String> readOnlyNames = mcpRegistry == null ? null : mcpRegistry.readOnlyToolNames();
         this.mcpReadOnlyNames = readOnlyNames == null ? Set.of() : readOnlyNames;
@@ -349,8 +350,11 @@ public class OllamaAiAdapter implements AiProviderPort {
                 "messages", messages.size()));
 
         // Rechte des Aufrufers (P4-31): nur freigegebene Werkzeuge werden dem Modell angeboten.
-        List<ToolCallback> runToolCallbacks = toolCallbacks.stream()
+        List<ToolCallback> policyCallbacks = toolCallbacks.stream()
                 .filter(callback -> caller.allowsTool(callback.getToolDefinition().name()))
+                .toList();
+        List<ToolCallback> runToolCallbacks = policyCallbacks.stream()
+                .filter(callback -> isAllowedByConsent(callback.getToolDefinition().name()))
                 .toList();
         Set<String> runToolNames = runToolCallbacks.stream()
                 .map(callback -> callback.getToolDefinition().name())
@@ -432,6 +436,7 @@ public class OllamaAiAdapter implements AiProviderPort {
                 // bekommt eine Fehlermeldung als Tool-Ergebnis und kann weiterarbeiten.
                 log.warn("Modell rief nicht verfügbare Werkzeuge auf: {}. Aufrufe werden abgewiesen.",
                         String.join(", ", unavailableTools));
+                executeBlockedDirectToolCalls(toolCalls, runToolNames, policyCallbacks, resultsById);
                 nextInstructions = executeAvailableToolCalls(prompt, response, assistantMessage, resultsById, runToolNames);
             }
 
@@ -493,9 +498,40 @@ public class OllamaAiAdapter implements AiProviderPort {
     private void markToolResult(String toolName, String arguments) {
         if (WEB_TOOL_NAMES.contains(toolName)) {
             taintTracker.markWebResult(toolName, arguments);
-        } else if (mcpToolNames.contains(toolName)) {
+        } else if (mcpToolNames.contains(toolName) && isAllowedByConsent(toolName)) {
             taintTracker.markMcpResult(toolName);
         }
+    }
+
+    private boolean isAllowedByConsent(String toolName) {
+        return mcpRegistry == null || mcpRegistry.isToolAllowedByConsent(toolName);
+    }
+
+    /**
+     * Ruft bei einem direkten Modellaufruf eines nicht freigegebenen MCP-Tools den
+     * umhuellten Callback auf: er blockiert fail-closed, auditiert und liefert die Meldung.
+     */
+    private void executeBlockedDirectToolCalls(List<AssistantMessage.ToolCall> toolCalls,
+                                               Set<String> availableToolNames,
+                                               List<ToolCallback> policyCallbacks,
+                                               Map<String, String> resultsById) {
+        for (AssistantMessage.ToolCall toolCall : toolCalls) {
+            if (!availableToolNames.contains(toolCall.name())) {
+                ToolCallback callback = findCallback(policyCallbacks, toolCall.name());
+                if (callback != null) {
+                    resultsById.put(toolCall.id(), callback.call(toolCall.arguments()));
+                }
+            }
+        }
+    }
+
+    private static ToolCallback findCallback(List<ToolCallback> callbacks, String name) {
+        for (ToolCallback callback : callbacks) {
+            if (callback.getToolDefinition().name().equals(name)) {
+                return callback;
+            }
+        }
+        return null;
     }
 
     private ChatAttempt callOllamaWithFallback(Prompt basePrompt, List<ToolCallback> runToolCallbacks,

@@ -3,6 +3,7 @@ package biz.brumm.infrastructure.adapter.out.ai;
 import biz.brumm.config.AiFallbackProperties;
 import biz.brumm.config.AiRetryProperties;
 import biz.brumm.config.GuardrailProperties;
+import biz.brumm.config.McpConsentProperties;
 import biz.brumm.config.OpenAiProperties;
 import biz.brumm.config.PromptInjectionProperties;
 import biz.brumm.config.RunBudgetProperties;
@@ -11,6 +12,7 @@ import biz.brumm.domain.model.AgentCommand;
 import biz.brumm.domain.model.AgentResponse;
 import biz.brumm.domain.model.AuditEventTypes;
 import biz.brumm.domain.model.AuditOutcome;
+import biz.brumm.domain.model.McpConsentStatus;
 import biz.brumm.domain.model.ToolApprovalRequest;
 import biz.brumm.domain.model.ToolApprovalStatus;
 import biz.brumm.domain.port.out.AgentTool;
@@ -18,12 +20,16 @@ import biz.brumm.domain.port.out.TelemetryPort;
 import biz.brumm.domain.port.out.ToolPolicy;
 import biz.brumm.domain.service.AuditService;
 import biz.brumm.domain.service.CredentialLeakGuard;
+import biz.brumm.domain.service.McpConsentService;
 import biz.brumm.domain.service.PromptInjectionGuard;
 import biz.brumm.domain.service.TaintContext;
 import biz.brumm.domain.service.TaintTracker;
 import biz.brumm.domain.service.ToolApprovalService;
 import biz.brumm.infrastructure.mcp.McpToolRegistry;
+import biz.brumm.support.InMemoryMcpConsentStore;
 import biz.brumm.support.InMemoryToolApprovalStore;
+import io.modelcontextprotocol.client.McpSyncClient;
+import io.modelcontextprotocol.spec.McpSchema;
 import org.junit.jupiter.api.Test;
 import org.springframework.ai.chat.memory.ChatMemory;
 import org.springframework.ai.chat.memory.InMemoryChatMemoryRepository;
@@ -42,10 +48,14 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -348,6 +358,7 @@ class OpenAiCompatibleAiAdapterTest {
         HttpServer server = startServer(requests, 200, MATH_CALL_BODY, 200, PROBE_CALL_BODY, 200, ANSWER_BODY);
         McpToolRegistry registry = mock(McpToolRegistry.class);
         when(registry.toolCallbacks()).thenReturn(List.of(ToolCallbacks.from(new MathStubTool())));
+        when(registry.isToolAllowedByConsent(anyString())).thenReturn(true);
         TaintTracker tracker = new TaintTracker(new TaintTrackingProperties(true, null, null));
 
         AgentResponse response = adapterWithTaint(server, List.of(new ProbeTool()), tracker, registry)
@@ -356,6 +367,51 @@ class OpenAiCompatibleAiAdapterTest {
         assertThat(response.toolInvocations()).hasSize(2);
         assertThat(response.toolInvocations().get(0).result()).isEqualTo("5");
         assertThat(response.toolInvocations().get(1).result()).isEqualTo("true");
+        server.stop(0);
+    }
+
+    @Test
+    void mcpToolsAppearInOpenAiSchemaOnlyWhenApproved() throws Exception {
+        AtomicInteger requests = new AtomicInteger();
+        List<String> bodies = new ArrayList<>();
+        HttpServer server = startServer(requests, bodies, 200, ANSWER_BODY);
+        McpConsentService consent = new McpConsentService(new InMemoryMcpConsentStore(),
+                McpConsentProperties.defaults(), mock(AuditService.class),
+                Clock.fixed(Instant.parse("2026-12-29T10:00:00Z"), ZoneOffset.UTC));
+        McpSyncClient client = mcpClientWithMathTool();
+        McpToolRegistry registry = new McpToolRegistry(List.of(client), consent);
+        OpenAiCompatibleAiAdapter adapter = adapterWithTaint(server, List.of(), TaintTracker.disabled(), registry);
+
+        adapter.execute(new AgentCommand("Hi", null), "System", 3);
+        assertThat(bodies.get(0)).doesNotContain("math_add");
+
+        consent.decideTool("math_add", McpConsentStatus.APPROVED, "token:op");
+        adapter.execute(new AgentCommand("Hi", null), "System", 3);
+
+        assertThat(bodies).hasSize(2);
+        assertThat(bodies.get(1)).contains("\"name\":\"math_add\"");
+        server.stop(0);
+    }
+
+    @Test
+    void directCallToUnapprovedMcpToolIsBlockedWithoutInvokingServer() throws Exception {
+        AtomicInteger requests = new AtomicInteger();
+        HttpServer server = startServer(requests, 200, MATH_CALL_BODY, 200, ANSWER_BODY);
+        McpConsentService consent = new McpConsentService(new InMemoryMcpConsentStore(),
+                McpConsentProperties.defaults(), mock(AuditService.class),
+                Clock.fixed(Instant.parse("2026-12-29T10:00:00Z"), ZoneOffset.UTC));
+        McpSyncClient client = mcpClientWithMathTool();
+        McpToolRegistry registry = new McpToolRegistry(List.of(client), consent);
+
+        AgentResponse response = adapterWithTaint(server, List.of(), TaintTracker.disabled(), registry)
+                .execute(new AgentCommand("Addiere", null), "System", 3);
+
+        assertThat(response.content()).isEqualTo("Hallo von OpenAI");
+        assertThat(response.toolInvocations()).singleElement().satisfies(invocation -> {
+            assertThat(invocation.name()).isEqualTo("math_add");
+            assertThat(invocation.result()).contains("nicht freigegeben");
+        });
+        verify(client, never()).callTool(any(McpSchema.CallToolRequest.class));
         server.stop(0);
     }
 
@@ -572,6 +628,22 @@ class OpenAiCompatibleAiAdapterTest {
                 mock(ObjectProvider.class), mock(ObjectProvider.class), mock(ObjectProvider.class),
                 mock(ObjectProvider.class), noRetry(), null, null, RunBudgetProperties.defaults(),
                 TelemetryPort.noop(), AiFallbackProperties.defaults(), tracker, approvalService);
+    }
+
+    private static McpSyncClient mcpClientWithMathTool() {
+        McpSyncClient client = mock(McpSyncClient.class);
+        when(client.getCurrentInitializationResult()).thenReturn(new McpSchema.InitializeResult("2025-03-26",
+                McpSchema.ServerCapabilities.builder().tools(true).build(),
+                new McpSchema.Implementation("math", "1.0.0"), null));
+        McpSchema.Tool add = McpSchema.Tool.builder()
+                .name("add")
+                .description("Adds two numbers")
+                .inputSchema(new McpSchema.JsonSchema("object", Map.of(), List.of(), false, null, null))
+                .build();
+        when(client.listTools()).thenReturn(new McpSchema.ListToolsResult(List.of(add), null));
+        when(client.callTool(any(McpSchema.CallToolRequest.class)))
+                .thenReturn(McpSchema.CallToolResult.builder().addTextContent("5").isError(false).build());
+        return client;
     }
 
     private static ModelCallRetry noRetry() {

@@ -92,6 +92,7 @@ public class OpenAiCompatibleAiAdapter implements AiProviderPort {
     private final AiFallbackProperties aiFallbackProperties;
     private final TaintTracker taintTracker;
     private final ToolApprovalService approvalService;
+    private final McpToolRegistry mcpRegistry;
     private final List<String> mcpToolNames;
     private final Set<String> mcpReadOnlyNames;
     /** Letzte gemessene Prompt-Größe je Konversation (aus {@code usage.prompt_tokens}). */
@@ -219,7 +220,7 @@ public class OpenAiCompatibleAiAdapter implements AiProviderPort {
         this.taintTracker = taintTracker == null ? TaintTracker.disabled() : taintTracker;
         this.approvalService = approvalService;
         List<ToolCallback> callbacks = new ArrayList<>(List.of(ToolCallbacks.from(tools.toArray())));
-        McpToolRegistry mcpRegistry = mcpToolRegistry.getIfAvailable();
+        this.mcpRegistry = mcpToolRegistry.getIfAvailable();
         List<ToolCallback> mcpCallbacks = mcpRegistry == null ? List.of() : mcpRegistry.toolCallbacks();
         Set<String> readOnlyNames = mcpRegistry == null ? null : mcpRegistry.readOnlyToolNames();
         this.mcpReadOnlyNames = readOnlyNames == null ? Set.of() : readOnlyNames;
@@ -290,8 +291,11 @@ public class OpenAiCompatibleAiAdapter implements AiProviderPort {
         messages.add(Map.of("role", "user", "content", command.prompt()));
 
         // Rechte des Aufrufers (P4-31): nur freigegebene Werkzeuge werden dem Modell angeboten.
-        List<ToolCallback> runToolCallbacks = toolCallbacks.stream()
+        List<ToolCallback> policyCallbacks = toolCallbacks.stream()
                 .filter(callback -> caller.allowsTool(callback.getToolDefinition().name()))
+                .toList();
+        List<ToolCallback> runToolCallbacks = policyCallbacks.stream()
+                .filter(callback -> isAllowedByConsent(callback.getToolDefinition().name()))
                 .toList();
         ModelFallbackChain route = ModelFallbackChain.create(properties.model(), aiFallbackProperties);
 
@@ -372,7 +376,7 @@ public class OpenAiCompatibleAiAdapter implements AiProviderPort {
                         String tname = toolNames.get(j);
                         String targs = toolArgs.get(j);
                         String tid = toolIds.get(j);
-                        String result = executeTool(tname, targs, runToolCallbacks);
+                        String result = executeTool(tname, targs, policyCallbacks);
                         markToolTaint(tname, targs, result, runToolCallbacks);
                         invocations.add(new ToolInvocation(tname, targs, result));
                         boolean available = isAvailableTool(tname, runToolCallbacks);
@@ -455,9 +459,13 @@ public class OpenAiCompatibleAiAdapter implements AiProviderPort {
         }
         if (WEB_TOOL_NAMES.contains(toolName)) {
             taintTracker.markWebResult(toolName, arguments);
-        } else if (mcpToolNames.contains(toolName)) {
+        } else if (mcpToolNames.contains(toolName) && isAllowedByConsent(toolName)) {
             taintTracker.markMcpResult(toolName);
         }
+    }
+
+    private boolean isAllowedByConsent(String toolName) {
+        return mcpRegistry == null || mcpRegistry.isToolAllowedByConsent(toolName);
     }
 
     private OpenAiModelResult callOpenAiWithFallback(ObjectNode req, ModelFallbackChain route,

@@ -46,8 +46,21 @@ class McpConfigurationTest {
                 });
     }
 
+    @Test
+    void bindsConsentPropertiesFromConfiguration() {
+        contextRunner
+                .withPropertyValues("jclaw.mcp.consent.required=false",
+                        "jclaw.mcp.consent.auto-approve-servers=math, filesystem")
+                .run(context -> {
+                    assertThat(context).hasSingleBean(McpConsentProperties.class);
+                    McpConsentProperties properties = context.getBean(McpConsentProperties.class);
+                    assertThat(properties.isRequired()).isFalse();
+                    assertThat(properties.autoApproveServers()).containsExactly("math", "filesystem");
+                });
+    }
+
     @Configuration(proxyBeanMethods = false)
-    @EnableConfigurationProperties(McpToolProperties.class)
+    @EnableConfigurationProperties({McpToolProperties.class, McpConsentProperties.class})
     static class EnableProperties {
     }
 }

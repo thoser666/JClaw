@@ -1,6 +1,8 @@
 package biz.brumm.config;
 
+import biz.brumm.domain.service.McpConsentService;
 import biz.brumm.infrastructure.mcp.McpToolRegistry;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -14,7 +16,8 @@ import org.springframework.context.annotation.Configuration;
 public class McpConfiguration {
 
     @Bean(destroyMethod = "close")
-    public McpToolRegistry mcpToolRegistry(McpToolProperties properties) {
-        return McpToolRegistry.connect(properties);
+    public McpToolRegistry mcpToolRegistry(McpToolProperties properties,
+                                           ObjectProvider<McpConsentService> consentServiceProvider) {
+        return McpToolRegistry.connect(properties, consentServiceProvider.getIfAvailable());
     }
 }

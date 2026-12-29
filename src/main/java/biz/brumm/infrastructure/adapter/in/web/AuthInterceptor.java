@@ -29,6 +29,7 @@ public class AuthInterceptor implements HandlerInterceptor {
     private static final Logger log = LoggerFactory.getLogger(AuthInterceptor.class);
     private static final String BEARER_PREFIX = "Bearer ";
     private static final String AUTH_PREFIX = "/api/v1/auth";
+    private static final String MCP_CONSENT_PREFIX = "/api/v1/mcp/consent";
     private static final String GENERIC_UNAUTHORIZED = "Authentifizierung erforderlich.";
     private static final String GENERIC_FORBIDDEN = "Unzureichende Berechtigung.";
     /** Request-Attribut mit dem authentifizierten Akteur ({@code token:<id>}). */
@@ -79,7 +80,7 @@ public class AuthInterceptor implements HandlerInterceptor {
         } catch (RuntimeException _) {
             log.debug("Authentifizierter Akteur nicht ermittelbar.");
         }
-        if (isAuthManagementPath(path)
+        if (requiresSystemRole(path)
                 && (key == null || !ApiKey.SYSTEM_ROLE.equals(key.role()))) {
             auditAuthFailure(request, path, "insufficient_role");
             sendForbidden(response);
@@ -156,7 +157,7 @@ public class AuthInterceptor implements HandlerInterceptor {
     }
 
     private boolean isPublicPath(String path) {
-        if (isAuthManagementPath(path)) {
+        if (requiresSystemRole(path)) {
             return false;
         }
         if (path.startsWith("/css/") || path.startsWith("/js/") || path.equals("/") || path.equals("/index.html")) {
@@ -165,8 +166,12 @@ public class AuthInterceptor implements HandlerInterceptor {
         return properties.matchesPublicPath(path);
     }
 
-    private static boolean isAuthManagementPath(String path) {
-        return path.equals(AUTH_PREFIX) || path.startsWith(AUTH_PREFIX + "/");
+    private static boolean requiresSystemRole(String path) {
+        return isPathOrChild(path, AUTH_PREFIX) || isPathOrChild(path, MCP_CONSENT_PREFIX);
+    }
+
+    private static boolean isPathOrChild(String path, String prefix) {
+        return path.equals(prefix) || path.startsWith(prefix + "/");
     }
 
     private static String bearerToken(HttpServletRequest request) {
