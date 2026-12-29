@@ -6,6 +6,7 @@ import biz.brumm.domain.model.AuditPage;
 import biz.brumm.domain.model.AuditQuery;
 import biz.brumm.domain.service.AuditService;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.TestInstance;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
@@ -35,6 +36,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         "jclaw.config.dir=./nonexistent-audit-config-dir"
 })
 @AutoConfigureMockMvc
+@TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class AuditApiIntegrationTest {
 
     @Autowired
@@ -43,14 +45,29 @@ class AuditApiIntegrationTest {
     private AuditService auditService;
 
     private final ObjectMapper mapper = new ObjectMapper();
+    private String adminToken;
 
-    private JsonNode postForJson(String path, String body) throws Exception {
-        MvcResult result = mockMvc.perform(post(path)
-                        .contentType("application/json")
-                        .content(body))
+    private JsonNode postForJson(String path, String body, String token) throws Exception {
+        var request = post(path)
+                .contentType("application/json")
+                .content(body);
+        if (token != null) {
+            request.header("Authorization", "Bearer " + token);
+        }
+        MvcResult result = mockMvc.perform(request)
                 .andExpect(status().isOk())
                 .andReturn();
         return mapper.readTree(result.getResponse().getContentAsString());
+    }
+
+    private String systemToken() throws Exception {
+        if (adminToken == null) {
+            // Bootstrap: erster Token ueber Loopback, danach nur noch mit gueltigem System-Token.
+            adminToken = postForJson("/api/v1/auth/tokens",
+                    "{\"name\":\"audit-admin\",\"role\":\"system\"}", null)
+                    .get("token").asString();
+        }
+        return adminToken;
     }
 
     private List<AuditEvent> events(String eventType, AuditOutcome outcome) {
@@ -59,7 +76,8 @@ class AuditApiIntegrationTest {
     }
 
     private String createToken(String name) throws Exception {
-        return postForJson("/api/v1/auth/tokens", "{\"name\":\"" + name + "\"}").get("token").asString();
+        return postForJson("/api/v1/auth/tokens", "{\"name\":\"" + name + "\"}", systemToken())
+                .get("token").asString();
     }
 
     @Test
@@ -105,7 +123,8 @@ class AuditApiIntegrationTest {
                         || event.target().contains(rawToken)
                         || event.metadataJson().contains(rawToken));
 
-        MvcResult list = mockMvc.perform(get("/api/v1/auth/tokens"))
+        MvcResult list = mockMvc.perform(get("/api/v1/auth/tokens")
+                        .header("Authorization", "Bearer " + systemToken()))
                 .andExpect(status().isOk())
                 .andReturn();
         JsonNode tokens = mapper.readTree(list.getResponse().getContentAsString());
@@ -117,7 +136,8 @@ class AuditApiIntegrationTest {
         }
         assertThat(tokenId).isNotBlank();
 
-        mockMvc.perform(delete("/api/v1/auth/tokens/" + tokenId))
+        mockMvc.perform(delete("/api/v1/auth/tokens/" + tokenId)
+                        .header("Authorization", "Bearer " + systemToken()))
                 .andExpect(status().isOk());
 
         List<AuditEvent> deleted = events("auth.token_deleted", AuditOutcome.ALLOWED);

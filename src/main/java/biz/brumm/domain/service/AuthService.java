@@ -1,5 +1,6 @@
 package biz.brumm.domain.service;
 
+import biz.brumm.config.AuthProperties;
 import biz.brumm.domain.model.ApiKey;
 import biz.brumm.domain.model.AuditEventTypes;
 import biz.brumm.domain.model.AuditOutcome;
@@ -22,24 +23,32 @@ import java.util.UUID;
 public class AuthService {
 
     private static final Logger log = LoggerFactory.getLogger(AuthService.class);
+    private static final int MAX_NAME_LENGTH = 100;
 
     private final ApiKeyStore apiKeyStore;
     private final AuditService auditService;
     private final CallerContextService callerContextService;
+    private final AuthProperties authProperties;
 
     public AuthService(ApiKeyStore apiKeyStore) {
-        this(apiKeyStore, null, null);
+        this(apiKeyStore, null, null, null);
     }
 
     public AuthService(ApiKeyStore apiKeyStore, AuditService auditService) {
-        this(apiKeyStore, auditService, null);
+        this(apiKeyStore, auditService, null, null);
+    }
+
+    public AuthService(ApiKeyStore apiKeyStore, AuditService auditService, CallerContextService callerContextService) {
+        this(apiKeyStore, auditService, callerContextService, null);
     }
 
     @Autowired
-    public AuthService(ApiKeyStore apiKeyStore, AuditService auditService, CallerContextService callerContextService) {
+    public AuthService(ApiKeyStore apiKeyStore, AuditService auditService, CallerContextService callerContextService,
+                       AuthProperties authProperties) {
         this.apiKeyStore = apiKeyStore;
         this.auditService = auditService;
         this.callerContextService = callerContextService;
+        this.authProperties = authProperties == null ? AuthProperties.disabled() : authProperties;
     }
 
     public boolean isValidToken(String token) {
@@ -75,21 +84,27 @@ public class AuthService {
 
     /** Erstellt einen API-Key mit einer Aufrufer-Rolle (P4-31); unbekannte Rollen werden abgelehnt. */
     public String createApiKey(String name, String role) {
+        String safeName = validateName(name);
         String effectiveRole = role == null || role.isBlank()
                 ? (callerContextService == null ? ApiKey.SYSTEM_ROLE : callerContextService.defaultRole())
                 : role.trim();
         if (callerContextService != null && !callerContextService.isKnownRole(effectiveRole)) {
             throw new IllegalArgumentException("Unbekannte Aufrufer-Rolle: " + effectiveRole);
         }
+        List<ApiKey> existing = apiKeyStore.findAll();
+        if (existing != null && existing.size() >= authProperties.maxTokens()) {
+            throw new IllegalArgumentException(
+                    "Maximale Anzahl von API-Tokens (" + authProperties.maxTokens() + ") erreicht.");
+        }
         String rawToken = generateToken();
         String hash = hashToken(rawToken);
-        ApiKey apiKey = new ApiKey(UUID.randomUUID().toString(), name, hash, Instant.now(), effectiveRole);
+        ApiKey apiKey = new ApiKey(UUID.randomUUID().toString(), safeName, hash, Instant.now(), effectiveRole);
         apiKeyStore.save(apiKey);
-        log.info("API-Key '{}' erstellt.", name);
+        log.info("API-Key '{}' erstellt.", safeName);
         if (auditService != null) {
             auditService.write(AuditEventTypes.AUTH_TOKEN_CREATED, AuditOutcome.ALLOWED,
                     AuditService.SYSTEM_ACTOR, null, "token:" + apiKey.id(),
-                    java.util.Map.of("tokenId", apiKey.id(), "tokenName", name));
+                    java.util.Map.of("tokenId", apiKey.id(), "tokenName", safeName));
         }
         return rawToken;
     }
@@ -102,6 +117,20 @@ public class AuthService {
                     java.util.Map.of("tokenId", id == null ? "" : id));
         }
         return true;
+    }
+
+    private static String validateName(String name) {
+        if (name == null || name.isBlank()) {
+            throw new IllegalArgumentException("Name ist erforderlich.");
+        }
+        String trimmed = name.strip();
+        if (trimmed.length() > MAX_NAME_LENGTH) {
+            throw new IllegalArgumentException("Name ist zu lang (maximal " + MAX_NAME_LENGTH + " Zeichen).");
+        }
+        if (trimmed.chars().anyMatch(Character::isISOControl)) {
+            throw new IllegalArgumentException("Name enthaelt ungueltige Zeichen.");
+        }
+        return trimmed;
     }
 
     private String generateToken() {
