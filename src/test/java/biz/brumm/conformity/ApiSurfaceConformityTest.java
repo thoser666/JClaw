@@ -22,8 +22,8 @@ import static org.assertj.core.api.Assertions.assertThat;
  * entfernte oder umbenannte Routen — bricht den Test und zwingt die Doku (bridge-protocol,
  * README) aktuell zu halten. Details ohne Feature-Gate: alle Controller sind im Standard-
  * Kontext verdrahtet (deny-by-default steuert nur die Funktionalität, nicht die Oberfläche).
- * Stand: 125 deklarierte Endpoints (inkl. Skill-Workshop, Goals, Background, Talk/Voice,
- * Computer Use, Browser-Relais, Prompt-Cache und Run-History).
+ * Stand: 129 deklarierte Endpoints (inkl. Skill-Workshop, Goals, Background, Talk/Voice,
+ * Computer Use, Browser-Relais, Prompt-Cache, Run-History und Tool-Freigaben).
  */
 @SpringBootTest
 class ApiSurfaceConformityTest {
@@ -166,6 +166,11 @@ class ApiSurfaceConformityTest {
             "GET /api/v1/run-history",
             "GET /api/v1/run-history/{runId}",
             "GET /api/v1/run-history/automations",
+            // ToolApprovalRestController (Issue #61)
+            "GET /api/v1/tool-approvals",
+            "GET /api/v1/tool-approvals/{id}",
+            "POST /api/v1/tool-approvals/{id}/approve",
+            "POST /api/v1/tool-approvals/{id}/reject",
             // GatewayRestController
             "GET /api/v1/gateway/status",
             "GET /api/v1/gateway/health",

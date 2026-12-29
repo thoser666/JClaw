@@ -6,6 +6,7 @@ import biz.brumm.domain.service.DuplicateRunException;
 import biz.brumm.domain.service.GoalOperationException;
 import biz.brumm.domain.service.RunBudgetExceededException;
 import biz.brumm.domain.service.SkillWorkshopException;
+import biz.brumm.domain.service.ToolApprovalException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.ExceptionHandler;
@@ -51,6 +52,12 @@ public class GlobalExceptionHandler {
 
     @ExceptionHandler(GoalOperationException.class)
     public ResponseEntity<Map<String, String>> handleGoalOperation(GoalOperationException ex) {
+        HttpStatus status = ex.isNotFound() ? HttpStatus.NOT_FOUND : HttpStatus.CONFLICT;
+        return ResponseEntity.status(status).body(Map.of("error", ex.getMessage()));
+    }
+
+    @ExceptionHandler(ToolApprovalException.class)
+    public ResponseEntity<Map<String, String>> handleToolApproval(ToolApprovalException ex) {
         HttpStatus status = ex.isNotFound() ? HttpStatus.NOT_FOUND : HttpStatus.CONFLICT;
         return ResponseEntity.status(status).body(Map.of("error", ex.getMessage()));
     }

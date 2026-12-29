@@ -66,6 +66,25 @@ class McpToolRegistryTest {
     }
 
     @Test
+    void reportsReadOnlyToolsFromAnnotations() {
+        McpSyncClient client = mock(McpSyncClient.class);
+        when(client.getCurrentInitializationResult()).thenReturn(initResult("math-server", "1.0.0"));
+        McpSchema.Tool readOnly = McpSchema.Tool.builder()
+                .name("list")
+                .description("Listet Werte")
+                .inputSchema(new McpSchema.JsonSchema("object", Map.of(), List.of(), false, null, null))
+                .annotations(McpSchema.ToolAnnotations.builder().readOnlyHint(true).build())
+                .build();
+        when(client.listTools()).thenReturn(new McpSchema.ListToolsResult(
+                List.of(readOnly, tool("add", "Adds two numbers")), null));
+
+        McpToolRegistry registry = new McpToolRegistry(List.of(client));
+
+        assertThat(registry.readOnlyToolNames()).containsExactly("math-server_list");
+        assertThat(registry.toolCallbacks()).hasSize(2);
+    }
+
+    @Test
     void closeClosesAllClients() {
         McpSyncClient first = mock(McpSyncClient.class);
         McpSyncClient second = mock(McpSyncClient.class);

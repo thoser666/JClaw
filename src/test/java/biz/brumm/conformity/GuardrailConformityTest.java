@@ -12,6 +12,7 @@ import biz.brumm.domain.service.CredentialLeakGuard;
 import biz.brumm.domain.service.PromptInjectionGuard;
 import biz.brumm.domain.service.SecretEgressGuard;
 import biz.brumm.domain.service.TaintTracker;
+import biz.brumm.domain.service.ToolApprovalService;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -63,6 +64,9 @@ class GuardrailConformityTest {
                 .isNotNull();
         assertThat(context.getBean(TaintTracker.class))
                 .describedAs("TaintTracker muss als Bean verdrahtet sein.")
+                .isNotNull();
+        assertThat(context.getBean(ToolApprovalService.class))
+                .describedAs("ToolApprovalService muss als Bean verdrahtet sein.")
                 .isNotNull();
     }
 

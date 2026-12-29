@@ -2,10 +2,12 @@ package biz.brumm.infrastructure.adapter.out.ai;
 
 import biz.brumm.domain.model.CallerContext;
 import biz.brumm.domain.model.RunBudget;
+import biz.brumm.domain.model.ToolApprovalGateResult;
 import biz.brumm.domain.port.out.TelemetryPort;
 import biz.brumm.domain.service.CallerContextHolder;
 import biz.brumm.domain.service.RunBudgetContext;
 import biz.brumm.domain.service.RunBudgetExceededException;
+import biz.brumm.domain.service.ToolApprovalService;
 import org.springframework.ai.chat.model.ToolContext;
 import org.springframework.ai.tool.ToolCallback;
 import org.springframework.ai.tool.definition.ToolDefinition;
@@ -21,11 +23,12 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * Umhuellt jeden Tool-Callback mit der Pruefung des aktiven {@link RunBudget}
- * und einem Telemetrie-Span fuer jeden Tool-Aufruf.
+ * Umhuellt jeden Tool-Callback mit der Pruefung des aktiven {@link RunBudget},
+ * dem Taint-Freigabe-Gate (Issue #61) und einem Telemetrie-Span fuer jeden Tool-Aufruf.
  * <p>
  * Vor dem Aufruf wird genau ein Tool-Aufruf reserviert. Bei Zeitueberschreitung unterbricht
  * ein Watchdog den laufenden Aufruf nach Moeglichkeit (best effort) per Thread-Interrupt.
+ * Bestehende Grenzen (Tool-Policy, {@link CallerContext}, Budget, Hooks) greifen vor dem Gate.
  */
 final class BudgetedToolCallback implements ToolCallback {
 
@@ -48,14 +51,23 @@ final class BudgetedToolCallback implements ToolCallback {
 
     private final ToolCallback delegate;
     private final TelemetryPort telemetry;
+    private final ToolApprovalService approvalService;
+    private final boolean readOnlyHint;
 
     BudgetedToolCallback(ToolCallback delegate) {
-        this(delegate, TelemetryPort.noop());
+        this(delegate, TelemetryPort.noop(), null, false);
     }
 
     BudgetedToolCallback(ToolCallback delegate, TelemetryPort telemetry) {
+        this(delegate, telemetry, null, false);
+    }
+
+    BudgetedToolCallback(ToolCallback delegate, TelemetryPort telemetry, ToolApprovalService approvalService,
+                         boolean readOnlyHint) {
         this.delegate = delegate;
         this.telemetry = telemetry == null ? TelemetryPort.noop() : telemetry;
+        this.approvalService = approvalService;
+        this.readOnlyHint = readOnlyHint;
     }
 
     @Override
@@ -86,6 +98,7 @@ final class BudgetedToolCallback implements ToolCallback {
         String resultValue = null;
         RunBudget budget = RunBudgetContext.current();
         Watchdog watchdog = null;
+        ToolApprovalGateResult gate = null;
         try {
             CallerContext caller = CallerContextHolder.current();
             if (caller != null && !caller.allowsTool(toolName)) {
@@ -97,17 +110,28 @@ final class BudgetedToolCallback implements ToolCallback {
                 budget.beforeToolCall();
                 watchdog = Watchdog.start(budget, Thread.currentThread());
             }
+            gate = checkTaintApproval(toolName, toolInput);
+            if (gate != null && !gate.allowed()) {
+                outcome = BLOCKED;
+                resultValue = gate.message();
+                if (budget != null) {
+                    budget.afterToolCall();
+                }
+                return gate.message();
+            }
             String result = action.call();
             if (budget != null) {
                 budget.afterToolCall();
             }
             resultValue = result;
+            recordApprovalExecution(gate, true);
             return result;
         } catch (RunBudgetExceededException e) {
             outcome = BUDGET;
             span.setError(e);
             throw e;
         } catch (Exception e) {
+            recordApprovalExecution(gate, false);
             if (watchdog != null && watchdog.fired()) {
                 outcome = BUDGET;
                 span.setError(null);
@@ -149,6 +173,19 @@ final class BudgetedToolCallback implements ToolCallback {
                     ? TelemetryPort.LogLevel.INFO : TelemetryPort.LogLevel.WARN;
             telemetry.logEvent(level, EVENT_TOOL_CALL, attrs, content);
             span.end();
+        }
+    }
+
+    private ToolApprovalGateResult checkTaintApproval(String toolName, String toolInput) {
+        if (approvalService == null) {
+            return null;
+        }
+        return approvalService.authorize(toolName, toolInput, readOnlyHint);
+    }
+
+    private void recordApprovalExecution(ToolApprovalGateResult gate, boolean success) {
+        if (approvalService != null) {
+            approvalService.recordExecution(gate, success);
         }
     }
 
