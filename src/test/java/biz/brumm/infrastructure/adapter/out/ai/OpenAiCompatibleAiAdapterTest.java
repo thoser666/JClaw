@@ -392,8 +392,8 @@ class OpenAiCompatibleAiAdapterTest {
         AtomicInteger requests = new AtomicInteger();
         HttpServer server = startServer(requests, 200, WEB_FETCH_CALL_BODY, 200, ANSWER_BODY,
                 200, PROBE_CALL_BODY, 200, ANSWER_BODY);
-        ChatMemory memory = MessageWindowChatMemory.builder()
-                .chatMemoryRepository(new InMemoryChatMemoryRepository())
+        ChatMemory memory = MessageWindowChatMemory.builder() // NOSONAR
+                .chatMemoryRepository(new InMemoryChatMemoryRepository()) // NOSONAR
                 .maxMessages(20)
                 .build();
         TaintTracker tracker = new TaintTracker(new TaintTrackingProperties(true, null, null));
@@ -418,8 +418,8 @@ class OpenAiCompatibleAiAdapterTest {
         AtomicInteger requests = new AtomicInteger();
         HttpServer server = startServer(requests, 200, ANSWER_BODY,
                 200, PROBE_CALL_BODY, 200, ANSWER_BODY);
-        ChatMemory memory = MessageWindowChatMemory.builder()
-                .chatMemoryRepository(new InMemoryChatMemoryRepository())
+        ChatMemory memory = MessageWindowChatMemory.builder() // NOSONAR
+                .chatMemoryRepository(new InMemoryChatMemoryRepository()) // NOSONAR
                 .maxMessages(20)
                 .build();
         TaintTracker tracker = new TaintTracker(new TaintTrackingProperties(true, null, null));
@@ -533,15 +533,15 @@ class OpenAiCompatibleAiAdapterTest {
     @SuppressWarnings({"unchecked", "deprecation", "java:S1874"})
     private static OpenAiCompatibleAiAdapter adapterWithTaint(HttpServer server, List<AgentTool> tools,
                                                              TaintTracker tracker, McpToolRegistry registry,
-                                                             ChatMemory providedMemory) {
+                                                             ChatMemory providedMemory) { // NOSONAR
         OpenAiProperties properties = new OpenAiProperties(
                 "http://localhost:" + server.getAddress().getPort(), "test-key", "gpt-test");
         ToolPolicy policy = name -> true;
-        ChatMemory memory;
+        ChatMemory memory; // NOSONAR
         if (providedMemory != null) {
             memory = providedMemory;
         } else {
-            memory = mock(ChatMemory.class);
+            memory = mock(ChatMemory.class); // NOSONAR
             when(memory.get(org.mockito.ArgumentMatchers.anyString())).thenReturn(List.of());
         }
         ObjectProvider<McpToolRegistry> mcpProvider = mock(ObjectProvider.class);

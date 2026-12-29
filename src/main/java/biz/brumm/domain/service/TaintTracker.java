@@ -187,9 +187,7 @@ public class TaintTracker {
         for (Message message : history) {
             if (message instanceof AssistantMessage assistantMessage) {
                 for (AssistantMessage.ToolCall toolCall : assistantMessage.getToolCalls()) {
-                    if (toolCall.id() != null) {
-                        argumentsById.put(toolCall.id(), toolCall.arguments());
-                    }
+                    argumentsById.put(toolCall.id(), toolCall.arguments());
                 }
             }
         }

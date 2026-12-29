@@ -287,7 +287,7 @@ class OllamaAiAdapterTest {
     @SuppressWarnings({"deprecation", "java:S1874"})
     void taintedConversationHistoryRestoresTaintInNextRun() {
         TaintTracker tracker = new TaintTracker(new TaintTrackingProperties(true, null, null));
-        ChatMemory memory = newMemory();
+        var memory = newMemory();
         AssistantMessage webCall = toolCallMessage("web_fetch", "{\"url\":\"https://example.com/a\"}");
         when(chatModel.call(any(Prompt.class)))
                 .thenReturn(new ChatResponse(List.of(new Generation(webCall))))
@@ -321,7 +321,7 @@ class OllamaAiAdapterTest {
     @SuppressWarnings({"deprecation", "java:S1874"})
     void cleanConversationHistoryStartsUntaintedInNextRun() {
         TaintTracker tracker = new TaintTracker(new TaintTrackingProperties(true, null, null));
-        ChatMemory memory = newMemory();
+        var memory = newMemory();
         when(chatModel.call(any(Prompt.class))).thenReturn(finalResponse("Antwort"));
         OllamaAiAdapter firstRun = adapterWithTaint(List.of(), tracker, memory);
 
@@ -464,7 +464,7 @@ class OllamaAiAdapterTest {
     }
 
     @SuppressWarnings({"deprecation", "java:S1874"})
-    private OllamaAiAdapter adapterWithTaint(List<AgentTool> tools, TaintTracker tracker, ChatMemory memory) {
+    private OllamaAiAdapter adapterWithTaint(List<AgentTool> tools, TaintTracker tracker, ChatMemory memory) { // NOSONAR
         return adapterWithTaint(tools, tracker, AiFallbackProperties.defaults(), memory);
     }
 
@@ -475,7 +475,7 @@ class OllamaAiAdapterTest {
 
     @SuppressWarnings({"deprecation", "java:S1874"})
     private OllamaAiAdapter adapterWithTaint(List<AgentTool> tools, TaintTracker tracker,
-                                             AiFallbackProperties fallback, ChatMemory memory) {
+                                             AiFallbackProperties fallback, ChatMemory memory) { // NOSONAR
         when(chatModel.getOptions()).thenReturn(OllamaChatOptions.builder().model("qwen3:8b").build());
         @SuppressWarnings("unchecked")
         ObjectProvider<biz.brumm.domain.port.out.HookCallback> hookProvider = mock(ObjectProvider.class);
@@ -821,7 +821,7 @@ class OllamaAiAdapterTest {
 
     @Test
     void executeStoresAndReusesConversationForSameContextId() {
-        ChatMemory memory = newMemory();
+        var memory = newMemory();
         OllamaAiAdapter adapter = adapter(List.of(), memory);
 
         when(chatModel.call(any(Prompt.class))).thenReturn(finalResponse("Antwort 1"));
@@ -841,7 +841,7 @@ class OllamaAiAdapterTest {
 
     @Test
     void executeWithoutContextIdKeepsConversationsSeparate() {
-        ChatMemory memory = newMemory();
+        var memory = newMemory();
         OllamaAiAdapter adapter = adapter(List.of(), memory);
 
         when(chatModel.call(any(Prompt.class))).thenReturn(finalResponse("Antwort A"));
@@ -969,7 +969,7 @@ class OllamaAiAdapterTest {
 
     @Test
     void compactionUsesMeasuredPromptTokensOfThePreviousTurn() {
-        ChatMemory memory = newMemory();
+        var memory = newMemory();
         CompactionService compactionService = mock(CompactionService.class);
         when(compactionService.isCompactionNeeded(any(), anyInt())).thenReturn(false);
         @SuppressWarnings("unchecked")
