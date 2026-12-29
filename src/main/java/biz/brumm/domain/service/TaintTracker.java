@@ -1,27 +1,47 @@
 package biz.brumm.domain.service;
 
 import biz.brumm.config.TaintTrackingProperties;
+import biz.brumm.domain.model.TaintSource;
 import biz.brumm.domain.model.TaintSourceKind;
+import org.springframework.ai.chat.messages.AssistantMessage;
+import org.springframework.ai.chat.messages.Message;
+import org.springframework.ai.chat.messages.ToolResponseMessage;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
+import java.time.Instant;
+import java.util.Collection;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
 
 /**
- * Erfasst unvertrauenswuerdige Quellen im aktiven Lauf (Issue #61): Ergebnisse der Web-Tools,
+ * Erfasst unvertrauenswürdige Quellen im aktiven Lauf (Issue #61): Ergebnisse der Web-Tools,
  * MCP-Tool-Ergebnisse und eingehende Kanal-Inhalte. Bei deaktiviertem Feature ist jeder Aufruf
- * ein No-op. Gespeichert werden nur Art, Toolname und eine gekuerzte, redigierte Referenz.
+ * ein No-op. Gespeichert werden nur Art, Toolname und eine gekürzte, redigierte Referenz.
+ *
+ * <p>Zusätzlich stellt der Tracker Taint aus einem gebundenen Gesprächsverlauf wieder her:
+ * Gespeicherte Web-/MCP-Tool-Ergebnisse und persistierte Marker werden beim Laden in den
+ * aktiven Lauf übernommen, ohne den vollständigen externen Inhalt zu speichern.</p>
  */
 @Service
 public class TaintTracker {
 
     /** Maximale Laenge einer gespeicherten Referenz (z. B. URL-Host, Channel-ID). */
     public static final int MAX_REFERENCE_LENGTH = 120;
+    /** Metadaten-Schluessel, unter dem die Taint-Quellen einer gespeicherten Antwort liegen. */
+    public static final String HISTORY_METADATA_KEY = "jclaw.taint.sources";
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
     private static final String CHANNEL_TOOL_NAME = "channel_inbound";
+    private static final Set<String> WEB_TOOL_NAMES = Set.of("web_fetch", "web_search");
 
     private final TaintTrackingProperties properties;
     private final CredentialLeakGuard credentialLeakGuard;
@@ -77,6 +97,123 @@ public class TaintTracker {
         TaintContext.markUntrusted(TaintSourceKind.CHANNEL, CHANNEL_TOOL_NAME, sanitizeReference(channelId));
     }
 
+    /**
+     * Stellt den Taint-Zustand aus einem gebundenen Gespraechsverlauf wieder her (Issue #61,
+     * Teil 3). Quelle sind persistierte Marker sowie gespeicherte Web- und MCP-Tool-Ergebnisse.
+     * Liegt kein unvertrauenswuerdiger Inhalt im Verlauf, startet der Lauf untainted.
+     */
+    public void restoreFromHistory(List<Message> history, Collection<String> mcpToolNames) {
+        if (!isEnabled() || history == null || history.isEmpty() || TaintContext.current() == null) {
+            return;
+        }
+        Set<String> markerSources = restoreMarkers(history);
+        restoreToolResponses(history, mcpToolNames, markerSources);
+    }
+
+    /**
+     * Markiert eine zu speichernde Abschluss-Antwort mit den aktuellen Taint-Quellen, damit ein
+     * spaeterer Lauf den Taint auch dann wiederherstellen kann, wenn das externe Tool-Ergebnis
+     * nicht (mehr) in den gespeicherten Nachrichten enthalten ist (z. B. OpenAI-Verlauf).
+     */
+    public AssistantMessage tagAssistant(AssistantMessage answer) {
+        if (answer == null || !isEnabled()) {
+            return answer;
+        }
+        TaintState state = TaintContext.current();
+        if (state == null || !state.isTainted()) {
+            return answer;
+        }
+        try {
+            String encoded = MAPPER.writeValueAsString(state.sources());
+            Map<String, Object> metadata = new LinkedHashMap<>(answer.getMetadata());
+            metadata.put(HISTORY_METADATA_KEY, encoded);
+            return answer.mutate().properties(metadata).build();
+        } catch (RuntimeException _) {
+            return answer;
+        }
+    }
+
+    private Set<String> restoreMarkers(List<Message> history) {
+        Set<String> restoredKeys = new HashSet<>();
+        for (Message message : history) {
+            if (message == null) {
+                continue;
+            }
+            Object raw = message.getMetadata().get(HISTORY_METADATA_KEY);
+            if (!(raw instanceof String encoded) || encoded.isBlank()) {
+                continue;
+            }
+            try {
+                TaintSource[] restored = MAPPER.readValue(encoded, TaintSource[].class);
+                if (restored != null) {
+                    for (TaintSource source : restored) {
+                        if (source != null && source.kind() != null) {
+                            addIfMissing(source);
+                            restoredKeys.add(sourceKey(source.kind(), source.toolName()));
+                        }
+                    }
+                }
+            } catch (RuntimeException _) {
+                // Unlesbarer Marker: Tool-Ergebnisse werden weiter unten ausgewertet (fail-closed).
+            }
+        }
+        return restoredKeys;
+    }
+
+    private void restoreToolResponses(List<Message> history, Collection<String> mcpToolNames,
+                                      Set<String> markerSources) {
+        Map<String, String> argumentsById = new HashMap<>();
+        for (Message message : history) {
+            if (message instanceof AssistantMessage assistantMessage) {
+                for (AssistantMessage.ToolCall toolCall : assistantMessage.getToolCalls()) {
+                    if (toolCall.id() != null) {
+                        argumentsById.put(toolCall.id(), toolCall.arguments());
+                    }
+                }
+            } else if (message instanceof ToolResponseMessage toolResponseMessage) {
+                for (ToolResponseMessage.ToolResponse response : toolResponseMessage.getResponses()) {
+                    if (isBlank(response.name()) || isBlank(response.responseData())) {
+                        continue;
+                    }
+                    if (WEB_TOOL_NAMES.contains(response.name())) {
+                        if (markerSources.contains(sourceKey(TaintSourceKind.WEB, response.name()))) {
+                            continue;
+                        }
+                        addIfMissing(new TaintSource(TaintSourceKind.WEB, response.name(), Instant.now(),
+                                sanitizeReference(webReference(response.name(), argumentsById.get(response.id())))));
+                    } else if (mcpToolNames != null && mcpToolNames.contains(response.name())) {
+                        if (markerSources.contains(sourceKey(TaintSourceKind.MCP, response.name()))) {
+                            continue;
+                        }
+                        addIfMissing(new TaintSource(TaintSourceKind.MCP, response.name(), Instant.now(),
+                                sanitizeReference(response.name())));
+                    }
+                }
+            }
+        }
+    }
+
+    private static String sourceKey(TaintSourceKind kind, String toolName) {
+        return kind.name() + "|" + (toolName == null ? "" : toolName);
+    }
+
+    private static void addIfMissing(TaintSource source) {
+        if (source == null || source.kind() == null) {
+            return;
+        }
+        TaintState state = TaintContext.current();
+        if (state == null) {
+            return;
+        }
+        boolean exists = state.sources().stream().anyMatch(existing ->
+                existing.kind() == source.kind()
+                        && Objects.equals(existing.toolName(), source.toolName())
+                        && Objects.equals(existing.reference(), source.reference()));
+        if (!exists) {
+            state.add(source);
+        }
+    }
+
     private static boolean isBlank(String value) {
         return value == null || value.isBlank();
     }
@@ -89,7 +226,7 @@ public class TaintTracker {
             JsonNode node = MAPPER.readTree(arguments);
             String url = node.path("url").asText("");
             return isBlank(url) ? null : URI.create(url.strip()).getHost();
-        } catch (RuntimeException e) {
+        } catch (RuntimeException _) {
             return null;
         }
     }

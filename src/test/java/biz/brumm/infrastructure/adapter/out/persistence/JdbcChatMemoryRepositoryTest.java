@@ -16,6 +16,10 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import java.util.List;
 import java.util.UUID;
 
+import biz.brumm.domain.service.TaintTracker;
+
+import java.util.Map;
+
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -77,6 +81,25 @@ class JdbcChatMemoryRepositoryTest {
         assertThat(loadedToolResponse.getResponses().get(0).id()).isEqualTo("call_1");
         assertThat(loadedToolResponse.getResponses().get(0).name()).isEqualTo("calculate");
         assertThat(loadedToolResponse.getResponses().get(0).responseData()).isEqualTo("4");
+    }
+
+    @Test
+    void roundTripsTaintMetadata() {
+        AssistantMessage tagged = AssistantMessage.builder().content("Antwort")
+                .properties(Map.of(TaintTracker.HISTORY_METADATA_KEY, "[{\"kind\":\"WEB\"}]"))
+                .build();
+        ToolResponseMessage toolResponse = ToolResponseMessage.builder()
+                .responses(List.of(new ToolResponseMessage.ToolResponse("call_1", "web_fetch", "extern")))
+                .metadata(Map.of("source", "web"))
+                .build();
+
+        repository.saveAll("ctx-meta", List.of(tagged, toolResponse));
+        List<Message> loaded = repository.findByConversationId("ctx-meta");
+
+        assertThat(((AssistantMessage) loaded.get(0)).getMetadata())
+                .containsEntry(TaintTracker.HISTORY_METADATA_KEY, "[{\"kind\":\"WEB\"}]");
+        assertThat(((ToolResponseMessage) loaded.get(1)).getMetadata())
+                .containsEntry("source", "web");
     }
 
     @Test

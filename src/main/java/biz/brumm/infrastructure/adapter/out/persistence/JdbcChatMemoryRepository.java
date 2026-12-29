@@ -17,7 +17,9 @@ import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
  * {@link ChatMemoryRepository} auf Basis einer H2-Dateidatenbank. Nachrichten werden
@@ -73,6 +75,10 @@ public class JdbcChatMemoryRepository implements ChatMemoryRepository {
         if (message.getText() != null) {
             node.put("text", message.getText());
         }
+        Map<String, Object> metadata = message.getMetadata();
+        if (metadata != null && !metadata.isEmpty()) {
+            node.set("metadata", objectMapper.valueToTree(metadata));
+        }
         if (message instanceof AssistantMessage assistantMessage) {
             ArrayNode toolCalls = node.putArray("toolCalls");
             for (AssistantMessage.ToolCall toolCall : assistantMessage.getToolCalls()) {
@@ -108,10 +114,15 @@ public class JdbcChatMemoryRepository implements ChatMemoryRepository {
 
         MessageType type = MessageType.valueOf(node.get("type").asString());
         String text = node.hasNonNull("text") ? node.get("text").asString() : null;
+        Map<String, Object> metadata = readMetadata(node);
 
         return switch (type) {
-            case SYSTEM -> new SystemMessage(text);
-            case USER -> new UserMessage(text);
+            case SYSTEM -> metadata.isEmpty()
+                    ? new SystemMessage(text)
+                    : SystemMessage.builder().text(text).metadata(metadata).build();
+            case USER -> metadata.isEmpty()
+                    ? new UserMessage(text)
+                    : UserMessage.builder().text(text).metadata(metadata).build();
             case ASSISTANT -> {
                 List<AssistantMessage.ToolCall> toolCalls = new ArrayList<>();
                 JsonNode toolCallsNode = node.get("toolCalls");
@@ -124,7 +135,7 @@ public class JdbcChatMemoryRepository implements ChatMemoryRepository {
                                 toolCall.get("arguments").asString()));
                     }
                 }
-                yield AssistantMessage.builder().content(text).toolCalls(toolCalls).build();
+                yield AssistantMessage.builder().content(text).toolCalls(toolCalls).properties(metadata).build();
             }
             case TOOL -> {
                 List<ToolResponseMessage.ToolResponse> responses = new ArrayList<>();
@@ -137,8 +148,22 @@ public class JdbcChatMemoryRepository implements ChatMemoryRepository {
                                 response.get("responseData").asString()));
                     }
                 }
-                yield ToolResponseMessage.builder().responses(responses).build();
+                yield ToolResponseMessage.builder().responses(responses).metadata(metadata).build();
             }
         };
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> readMetadata(JsonNode node) {
+        JsonNode metadataNode = node.get("metadata");
+        if (metadataNode == null || !metadataNode.isObject()) {
+            return Map.of();
+        }
+        try {
+            Map<String, Object> metadata = objectMapper.readValue(metadataNode.toString(), LinkedHashMap.class);
+            return metadata == null ? Map.of() : metadata;
+        } catch (RuntimeException _) {
+            return Map.of();
+        }
     }
 }
