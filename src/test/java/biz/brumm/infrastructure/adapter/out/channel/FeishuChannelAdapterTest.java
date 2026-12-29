@@ -164,11 +164,11 @@ class FeishuChannelAdapterTest {
     }
 
     @Test
-    void verifyWebhookWithoutConfiguredTokenAccepts() {
+    void verifyWebhookWithoutConfiguredTokenRejects() {
         FeishuChannelAdapter adapter = new FeishuChannelAdapter();
         Channel ch = channel("http://localhost:1", Map.of());
 
-        assertThat(adapter.verifyWebhook(ch, "anything")).isTrue();
+        assertThat(adapter.verifyWebhook(ch, "anything")).isFalse();
     }
 
     @Test

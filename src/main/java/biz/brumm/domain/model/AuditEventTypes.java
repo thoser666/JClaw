@@ -15,6 +15,7 @@ public final class AuditEventTypes {
     public static final String CONFIG_APPLY = "config.apply";
     public static final String CHANNEL_BINDING_CREATED = "channel.binding_created";
     public static final String CHANNEL_BINDING_DELETED = "channel.binding_deleted";
+    public static final String CHANNEL_WEBHOOK_REJECTED = "channel.webhook_rejected";
     public static final String AUDIT_RETENTION = "audit.retention";
     public static final String TAINT_APPROVAL_REQUESTED = "taint.approval_requested";
     public static final String TAINT_APPROVAL_GRANTED = "taint.approval_granted";

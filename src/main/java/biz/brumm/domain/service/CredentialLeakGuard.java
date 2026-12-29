@@ -29,7 +29,8 @@ public class CredentialLeakGuard {
     /** Config-Keys, deren Werte als Geheimnisse behandelt werden. */
     private static final Set<String> SENSITIVE_CONFIG_KEYS = Set.of(
             "token", "privateKey", "password", "webhookUrl", "verifyToken",
-            "nickservPassword", "accessToken", "apiKey", "appSecret", "clientSecret");
+            "nickservPassword", "accessToken", "apiKey", "appSecret", "clientSecret",
+            "outgoingWebhookToken", "signingSecret");
 
     private final GuardrailProperties properties;
     private final ChannelStore channelStore;

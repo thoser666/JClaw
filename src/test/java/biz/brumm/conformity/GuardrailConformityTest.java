@@ -7,7 +7,9 @@ import biz.brumm.config.PluginRuntimeProperties;
 import biz.brumm.config.PromptInjectionProperties;
 import biz.brumm.config.TaintTrackingProperties;
 import biz.brumm.config.ToolPolicyProperties;
+import biz.brumm.config.WebhookVerificationProperties;
 import biz.brumm.domain.service.AuditService;
+import biz.brumm.domain.service.ChannelWebhookVerifier;
 import biz.brumm.domain.service.CredentialLeakGuard;
 import biz.brumm.domain.service.PromptInjectionGuard;
 import biz.brumm.domain.service.SecretEgressGuard;
@@ -47,6 +49,8 @@ class GuardrailConformityTest {
     private AuditProperties audit;
     @Autowired
     private TaintTrackingProperties taintTracking;
+    @Autowired
+    private WebhookVerificationProperties webhookVerification;
 
     @Test
     void guardBeansAreWired() {
@@ -67,6 +71,9 @@ class GuardrailConformityTest {
                 .isNotNull();
         assertThat(context.getBean(ToolApprovalService.class))
                 .describedAs("ToolApprovalService muss als Bean verdrahtet sein.")
+                .isNotNull();
+        assertThat(context.getBean(ChannelWebhookVerifier.class))
+                .describedAs("ChannelWebhookVerifier muss als Bean verdrahtet sein.")
                 .isNotNull();
     }
 
@@ -102,6 +109,15 @@ class GuardrailConformityTest {
         assertThat(taintTracking.writeTools())
                 .describedAs("Ohne explizite Konfiguration gibt es keine zusaetzlichen schreibenden Tools.")
                 .isEmpty();
+        assertThat(webhookVerification.verification())
+                .describedAs("Webhook-Verifikation muss standardmaessig fail-closed (required) sein.")
+                .isEqualTo(WebhookVerificationProperties.Mode.REQUIRED);
+        assertThat(webhookVerification.timestampTolerance())
+                .describedAs("Standard-Toleranz fuer Webhook-Zeitstempel ist 5 Minuten.")
+                .isEqualTo(WebhookVerificationProperties.DEFAULT_TIMESTAMP_TOLERANCE);
+        assertThat(webhookVerification.maxBodyBytes())
+                .describedAs("Standard-Payloadlimit fuer Webhooks ist 1 MiB.")
+                .isEqualTo(WebhookVerificationProperties.DEFAULT_MAX_BODY_BYTES);
         assertThat(audit.enabled())
                 .describedAs("Audit-Ledger darf nicht ohne explizite Freigabe aktiv sein.")
                 .isFalse();

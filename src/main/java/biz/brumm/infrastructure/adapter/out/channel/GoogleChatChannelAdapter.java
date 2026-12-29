@@ -4,7 +4,9 @@ import biz.brumm.domain.model.Channel;
 import biz.brumm.domain.model.ChannelMessage;
 import biz.brumm.domain.model.ChannelType;
 import biz.brumm.domain.model.MessageDirection;
-import biz.brumm.domain.port.out.ChannelAdapter;
+import biz.brumm.domain.model.WebhookAuthResult;
+import biz.brumm.domain.model.WebhookRequest;
+import biz.brumm.domain.port.out.WebhookChannelAdapter;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -44,7 +46,7 @@ import java.util.UUID;
  */
 @Component
 @ConditionalOnProperty(prefix = "jclaw.channels", name = "enabled", havingValue = "true")
-public class GoogleChatChannelAdapter implements ChannelAdapter {
+public class GoogleChatChannelAdapter implements WebhookChannelAdapter {
 
     private static final Logger log = LoggerFactory.getLogger(GoogleChatChannelAdapter.class);
     private static final String CONFIG_WEBHOOK_URL = "webhookUrl";
@@ -120,20 +122,36 @@ public class GoogleChatChannelAdapter implements ChannelAdapter {
     /**
      * Verifiziert den Token eines Ereignis-Pushs gegen die Channel-Konfiguration.
      *
-     * @return {@code true}, wenn der Token passt – oder keine Verifikation konfiguriert ist.
+     * @return {@code true}, wenn der Token konstantzeitlich passt; ohne konfigurierten Token
+     *         false (fail-closed).
      */
     public boolean verifyWebhook(Channel channel, String token) {
-        String expected = configString(channel, CONFIG_VERIFY_TOKEN);
-        if (expected == null || expected.isBlank()) {
-            return true;
+        return WebhookCrypto.verifyToken(configString(channel, CONFIG_VERIFY_TOKEN), token).verified();
+    }
+
+    @Override
+    public WebhookAuthResult verifyInbound(Channel channel, WebhookRequest request) {
+        String token = WebhookCrypto.stripAuthPrefix(request.header("Authorization"));
+        if (token == null) {
+            token = request.header("X-Webhook-Token");
         }
-        return expected.equals(token);
+        if (token == null) {
+            token = request.header("X-Google-Chat-Token");
+        }
+        if (token == null) {
+            token = request.queryParam("token");
+        }
+        if (token == null) {
+            token = WebhookCrypto.jsonField(objectMapper, request.rawBody(), "token");
+        }
+        return WebhookCrypto.verifyToken(configString(channel, CONFIG_VERIFY_TOKEN), token);
     }
 
     /**
      * Parst ein Google-Chat-Ereignis (Nachricht) in eine {@link ChannelMessage} (inbound).
      * Liefert {@code null}, wenn kein Nachrichten-Ereignis mit Text vorliegt.
      */
+    @Override
     public ChannelMessage inboundFromWebhook(Channel channel, String rawPayload) {
         JsonNode body;
         try {

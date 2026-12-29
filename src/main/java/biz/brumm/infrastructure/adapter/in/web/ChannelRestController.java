@@ -3,7 +3,10 @@ package biz.brumm.infrastructure.adapter.in.web;
 import biz.brumm.domain.model.*;
 import biz.brumm.domain.port.out.ChannelAdapter;
 import biz.brumm.domain.service.ChannelService;
+import biz.brumm.domain.service.ChannelWebhookException;
+import biz.brumm.domain.service.ChannelWebhookVerifier;
 import biz.brumm.domain.service.CredentialLeakGuard;
+import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -15,8 +18,10 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.time.Instant;
+import java.util.Enumeration;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 @RestController
@@ -25,11 +30,14 @@ public class ChannelRestController {
 
 private final ChannelService channelService;
     private final CredentialLeakGuard credentialLeakGuard;
+    private final ChannelWebhookVerifier webhookVerifier;
 
     public ChannelRestController(ChannelService channelService,
-                                 CredentialLeakGuard credentialLeakGuard) {
+                                 CredentialLeakGuard credentialLeakGuard,
+                                 ChannelWebhookVerifier webhookVerifier) {
         this.channelService = channelService;
         this.credentialLeakGuard = credentialLeakGuard;
+        this.webhookVerifier = webhookVerifier;
     }
 
     @GetMapping
@@ -169,28 +177,40 @@ private final ChannelService channelService;
         }
     }
 
-    @PostMapping("/inbound")
-    public ResponseEntity<Map<String, Object>> inbound(@RequestBody Map<String, String> body) {
-        String channelId = body.get("channelId");
-        String externalId = body.get("externalId");
-        String content = body.get("content");
-        String senderId = body.get("senderId");
-        String senderName = body.get("senderName");
-        String threadId = body.get("threadId");
-        String sessionId = body.get("sessionId");
-
-        if (channelId == null || content == null) {
-            return ResponseEntity.badRequest().body(Map.of("error", "channelId und content sind erforderlich."));
+    @PostMapping("/{id}/inbound")
+    public ResponseEntity<Map<String, Object>> inbound(@PathVariable String id,
+                                                      @RequestBody(required = false) String rawBody,
+                                                      HttpServletRequest request) {
+        try {
+            WebhookRequest webhookRequest = new WebhookRequest(rawBody, requestHeaders(request),
+                    request.getQueryString());
+            ChannelMessage msg = webhookVerifier.verifyAndParse(id, webhookRequest);
+            if (!channelService.handleInbound(msg)) {
+                return ResponseEntity.badRequest().body(Map.of(
+                        "blocked", true,
+                        "error", "Nachricht blockiert: Prompt-Injection-Schutz oder Hook hat verdaechtige Instruktionen erkannt."));
+            }
+            return ResponseEntity.ok(messageToMap(msg));
+        } catch (ChannelWebhookException e) {
+            return ResponseEntity.status(e.httpStatus())
+                    .body(Map.of("rejected", true, "error", e.getMessage()));
         }
+    }
 
-        ChannelMessage msg = ChannelMessage.inbound(channelId, externalId, content,
-                senderId, senderName, threadId, sessionId);
-        if (!channelService.handleInbound(msg)) {
-            return ResponseEntity.badRequest().body(Map.of(
-                    "blocked", true,
-                    "error", "Nachricht blockiert: Prompt-Injection-Schutz oder Hook hat verdaechtige Instruktionen erkannt."));
+    private static Map<String, String> requestHeaders(HttpServletRequest request) {
+        Map<String, String> headers = new LinkedHashMap<>();
+        Enumeration<String> names = request.getHeaderNames();
+        if (names == null) {
+            return headers;
         }
-        return ResponseEntity.ok(messageToMap(msg));
+        while (names.hasMoreElements()) {
+            String name = names.nextElement();
+            String value = request.getHeader(name);
+            if (name != null && value != null) {
+                headers.put(name.toLowerCase(Locale.ROOT), value);
+            }
+        }
+        return headers;
     }
 
     @GetMapping("/{id}/bindings")
