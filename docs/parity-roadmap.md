@@ -181,7 +181,7 @@ Die Bausteine werden nicht einzeln, sondern in Versionen mit einem in sich gesch
 
 Anmerkungen:
 
-- `0.1.0-SNAPSHOT` ist die aktuelle Entwicklungsversion (siehe `pom.xml`); abgeschlossene Versionen werden als Release getaggt.
+- Die aktuelle Vorabversion ist `0.1.0-rc.1` (Tag `v0.1.0-rc.1`); `pom.xml` trägt die Basisversion `0.1.0`, abgeschlossene Versionen werden als Release getaggt.
 - Abhängigkeiten: P1-12 (Cron) setzt das Session-Konzept (P1-09) und das Gateway voraus, P4-01 setzt die Bridge (P1-03) voraus, Channels setzen die Gateway-Steuerung (P2-04) voraus, P4-13/14 (Talk/Voice) setzen P4-03 (Media-Provider) voraus.
 
 ## Offene Architektur-Entscheidungen
