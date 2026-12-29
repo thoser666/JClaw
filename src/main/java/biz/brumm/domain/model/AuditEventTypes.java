@@ -24,6 +24,9 @@ public final class AuditEventTypes {
     public static final String TAINT_TOOL_BLOCKED = "taint.tool_blocked";
     public static final String TAINT_TOOL_EXECUTED = "taint.tool_executed";
     public static final String RATE_LIMIT_EXCEEDED = "rate_limit.exceeded";
+    public static final String MCP_CONSENT_GRANTED = "mcp.consent.granted";
+    public static final String MCP_CONSENT_REVOKED = "mcp.consent.revoked";
+    public static final String MCP_CONSENT_BLOCKED = "mcp.consent.blocked";
 
     private AuditEventTypes() {
     }

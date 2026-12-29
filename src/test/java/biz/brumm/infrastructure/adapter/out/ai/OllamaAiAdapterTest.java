@@ -2,6 +2,7 @@ package biz.brumm.infrastructure.adapter.out.ai;
 
 import biz.brumm.config.AiFallbackProperties;
 import biz.brumm.config.GuardrailProperties;
+import biz.brumm.config.McpConsentProperties;
 import biz.brumm.config.PromptInjectionProperties;
 import biz.brumm.config.RunBudgetProperties;
 import biz.brumm.config.TaintTrackingProperties;
@@ -10,6 +11,7 @@ import biz.brumm.domain.model.AgentResponse;
 import biz.brumm.domain.model.AuditEventTypes;
 import biz.brumm.domain.model.AuditOutcome;
 import biz.brumm.domain.model.CallerContext;
+import biz.brumm.domain.model.McpConsentStatus;
 import biz.brumm.domain.model.TokenUsage;
 import biz.brumm.domain.model.TaintSource;
 import biz.brumm.domain.model.TaintSourceKind;
@@ -24,6 +26,7 @@ import biz.brumm.domain.service.AuditService;
 import biz.brumm.domain.service.CallerContextHolder;
 import biz.brumm.domain.service.CompactionService;
 import biz.brumm.domain.service.CredentialLeakGuard;
+import biz.brumm.domain.service.McpConsentService;
 import biz.brumm.domain.service.MemoryVaultService;
 import biz.brumm.domain.service.PromptInjectionGuard;
 import biz.brumm.domain.service.TaintContext;
@@ -65,6 +68,7 @@ import org.springframework.ai.tool.annotation.Tool;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.ai.tool.ToolCallback;
 
+import biz.brumm.support.InMemoryMcpConsentStore;
 import biz.brumm.support.InMemoryToolApprovalStore;
 
 import java.time.Clock;
@@ -82,6 +86,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -932,6 +938,85 @@ class OllamaAiAdapterTest {
     }
 
     @Test
+    void mcpToolSchemaOnlyContainsApprovedToolsAndApprovalTakesEffectOnNextRun() {
+        McpConsentService consent = consentService();
+        McpToolRegistry registry = new McpToolRegistry(List.of(mcpClientWithAddTool("math-server")), consent);
+        when(mcpToolRegistryProvider.getIfAvailable()).thenReturn(registry);
+        when(chatModel.call(any(Prompt.class))).thenReturn(finalResponse("fertig"));
+        OllamaAiAdapter adapter = adapter(List.of(new DateTimeTool()));
+
+        adapter.execute(new AgentCommand("Rechne", null), "System", 5);
+        consent.decideTool("math-server_add", McpConsentStatus.APPROVED, "token:op");
+        adapter.execute(new AgentCommand("Rechne", null), "System", 5);
+
+        ArgumentCaptor<Prompt> captor = ArgumentCaptor.forClass(Prompt.class);
+        verify(chatModel, times(2)).call(captor.capture());
+        assertThat(promptToolNames(captor.getAllValues().get(0))).containsExactly("getCurrentDateTime");
+        assertThat(promptToolNames(captor.getAllValues().get(1)))
+                .containsExactly("getCurrentDateTime", "math-server_add");
+    }
+
+    @Test
+    void directCallToUnapprovedMcpToolIsBlockedAndAudited() {
+        InMemoryMcpConsentStore store = new InMemoryMcpConsentStore();
+        AuditService audit = mock(AuditService.class);
+        McpConsentService consent = new McpConsentService(store, McpConsentProperties.defaults(), audit,
+                Clock.fixed(Instant.parse("2026-12-29T10:00:00Z"), ZoneOffset.UTC));
+        McpSyncClient client = mcpClientWithAddTool("math-server");
+        McpToolRegistry registry = new McpToolRegistry(List.of(client), consent);
+        when(mcpToolRegistryProvider.getIfAvailable()).thenReturn(registry);
+        when(chatModel.call(any(Prompt.class)))
+                .thenReturn(new ChatResponse(List.of(new Generation(toolCallMessage("math-server_add", "{}")))))
+                .thenReturn(finalResponse("Antwort ohne Tool"));
+        OllamaAiAdapter adapter = adapter(List.of());
+
+        AgentResponse response = adapter.execute(new AgentCommand("Addiere", null), "System", 5);
+
+        assertThat(response.content()).isEqualTo("Antwort ohne Tool");
+        assertThat(response.toolInvocations()).singleElement().satisfies(invocation -> {
+            assertThat(invocation.name()).isEqualTo("math-server_add");
+            assertThat(invocation.result()).contains("nicht freigegeben");
+        });
+        verify(client, never()).callTool(any(McpSchema.CallToolRequest.class));
+        verify(toolCallingManager, never()).executeToolCalls(any(Prompt.class), any(ChatResponse.class));
+        verify(audit).recordBestEffort(eq(AuditEventTypes.MCP_CONSENT_BLOCKED), eq(AuditOutcome.BLOCKED),
+                eq("agent"), isNull(), eq("math-server_add"), any());
+    }
+
+    @Test
+    void revocationDuringRunBlocksAlreadyLoadedToolCallback() {
+        McpConsentService consent = consentService();
+        McpSyncClient client = mcpClientWithAddTool("math-server");
+        McpToolRegistry registry = new McpToolRegistry(List.of(client), consent);
+        consent.decideTool("math-server_add", McpConsentStatus.APPROVED, "token:op");
+        when(mcpToolRegistryProvider.getIfAvailable()).thenReturn(registry);
+        when(chatModel.call(any(Prompt.class))).thenAnswer(invocation -> {
+            consent.decideTool("math-server_add", McpConsentStatus.REJECTED, "token:op");
+            return new ChatResponse(List.of(new Generation(toolCallMessage("math-server_add", "{}"))));
+        }).thenReturn(finalResponse("weiter"));
+        when(toolCallingManager.executeToolCalls(any(Prompt.class), any(ChatResponse.class))).thenAnswer(invocation -> {
+            Prompt prompt = invocation.getArgument(0);
+            ToolCallback callback = ((ToolCallingChatOptions) prompt.getOptions()).getToolCallbacks().stream()
+                    .filter(candidate -> candidate.getToolDefinition().name().equals("math-server_add"))
+                    .findFirst().orElseThrow();
+            String result = callback.call("{}");
+            return ToolExecutionResult.builder().conversationHistory(List.of(
+                    new SystemMessage("System"),
+                    new UserMessage("Frage"),
+                    toolCallMessage("math-server_add", "{}"),
+                    ToolResponseMessage.builder().responses(List.of(new ToolResponseMessage.ToolResponse(
+                            TOOL_CALL_ID, "math-server_add", result))).build())).build();
+        });
+        OllamaAiAdapter adapter = adapter(List.of());
+
+        AgentResponse response = adapter.execute(new AgentCommand("Addiere", null), "System", 5);
+
+        assertThat(response.toolInvocations()).singleElement().satisfies(invocation ->
+                assertThat(invocation.result()).contains("nicht freigegeben"));
+        verify(client, never()).callTool(any(McpSchema.CallToolRequest.class));
+    }
+
+    @Test
     void executeSumsMeasuredUsageAcrossAllCallsOfATurn() {
         AssistantMessage toolCallMessage = toolCallMessage();
         when(chatModel.call(any(Prompt.class)))
@@ -1057,8 +1142,12 @@ class OllamaAiAdapterTest {
     }
 
     private McpToolRegistry registryWithMcpTool() {
+        return new McpToolRegistry(List.of(mcpClientWithAddTool("math-server")));
+    }
+
+    private McpSyncClient mcpClientWithAddTool(String serverName) {
         McpSyncClient client = mock(McpSyncClient.class);
-        McpSchema.Implementation serverInfo = new McpSchema.Implementation("math-server", "1.0.0");
+        McpSchema.Implementation serverInfo = new McpSchema.Implementation(serverName, "1.0.0");
         when(client.getCurrentInitializationResult())
                 .thenReturn(new McpSchema.InitializeResult("2025-03-26",
                         McpSchema.ServerCapabilities.builder().tools(true).build(), serverInfo, null));
@@ -1069,7 +1158,21 @@ class OllamaAiAdapterTest {
                 .inputSchema(new McpSchema.JsonSchema("object", Map.of(), List.of(), false, null, null))
                 .build();
         when(client.listTools()).thenReturn(new McpSchema.ListToolsResult(List.of(addTool), null));
-        return new McpToolRegistry(List.of(client));
+        lenient().when(client.callTool(any(McpSchema.CallToolRequest.class)))
+                .thenReturn(McpSchema.CallToolResult.builder().addTextContent("5").isError(false).build());
+        return client;
+    }
+
+    private static McpConsentService consentService() {
+        return new McpConsentService(new InMemoryMcpConsentStore(), McpConsentProperties.defaults(),
+                mock(AuditService.class), Clock.fixed(Instant.parse("2026-12-29T10:00:00Z"), ZoneOffset.UTC));
+    }
+
+    private static List<String> promptToolNames(Prompt prompt) {
+        ToolCallingChatOptions options = (ToolCallingChatOptions) prompt.getOptions();
+        return options.getToolCallbacks().stream()
+                .map(callback -> callback.getToolDefinition().name())
+                .toList();
     }
 
     private NodeSidecarPluginRuntime runtimeWithPluginTool() {

@@ -170,6 +170,8 @@ Die JSON5-Datei wird beim Start automatisch geladen und überschreibt Werte aus 
 | `jclaw.mcp.servers.<name>.command` | `-` | Befehl eines STDIO-MCP-Servers |
 | `jclaw.mcp.servers.<name>.args` | `-` | Argumente des STDIO-Befehls |
 | `jclaw.mcp.servers.<name>.env` | `-` | Umgebungsvariablen des STDIO-Befehls |
+| `jclaw.mcp.consent.required` | `true` | Erzwingt die explizite Betreiber-Freigabe fuer MCP-Server und -Tools; `false` stellt das alte Verhalten wieder her und warnt beim Start |
+| `jclaw.mcp.consent.auto-approve-servers` | `-` (leer) | Server-IDs (Konfigurationsnamen), deren neue Server/Tools automatisch als `APPROVED` registriert werden |
 | `jclaw.agent.webtool.enabled` | `false` | Schaltet die Web-Werkzeuge frei (nur `true` registriert sie, Deny-by-Default) |
 | `jclaw.agent.webtool.allowed-domains` | `-` (leer) | Erlaubte Domains für `web_fetch` (inkl. Subdomains; leer = kein Abruf erlaubt) |
 | `jclaw.agent.webtool.search-endpoint` | `https://api.duckduckgo.com` | Basis-URL des Such-Endpoints für `web_search` |
@@ -441,6 +443,19 @@ jclaw.mcp.servers.linter.args=-y, @modelcontextprotocol/server-everything
 * Pro Server muss genau eines von `url` oder `command` gesetzt sein.
 * Die Modell-seitigen Tool-Namen werden mit dem Server-Namen präfigiert (`<server>_<tool>`); Zeichen außerhalb von `[a-zA-Z0-9_-]` werden durch `_` ersetzt.
 * Scheitert eine Verbindung, startet die Anwendung mit einer Fehlermeldung (Fail-Fast).
+
+### MCP-Freigabe (Issue #66)
+
+MCP-Server und ihre Tools benoetigen eine explizite Betreiber-Freigabe (Deny-by-Default):
+
+* **Status:** Neue Server und Tools starten `PENDING` und erscheinen nicht im Tool-Schema. Nur `APPROVED`-Tools duerfen im Schema beider Provider-Adapter erscheinen und ausgefuehrt werden; `PENDING` und `REJECTED` blockieren direkte Aufrufe fail-closed mit Audit `mcp.consent.blocked`.
+* **Persistenz:** Status, Zeitstempel und Akteur liegen in `mcp_server_consent` und `mcp_tool_consent` (Migration `V7__mcp_consent.sql`) und ueberleben Neustarts. Es gibt keine automatische Freigabe; `PENDING` und `REJECTED` bleiben erhalten. Die Server-ID ist der Konfigurationsname (`jclaw.mcp.servers.<name>`), Tool-Namen sind die praefigierten Modellnamen (`<server>_<tool>`).
+* **Operator-Endpunkte:** `GET /api/v1/mcp/consent` liefert die Uebersicht, `POST /api/v1/mcp/consent/servers/{server}` und `POST /api/v1/mcp/consent/tools/{tool}` entscheiden mit `{"decision":"APPROVED"|"REJECTED"}` (das Feld `status` wird ebenfalls akzeptiert). Eine Server-Freigabe setzt den Server und alle bekannten Tools auf `APPROVED`; ein Server-Widerruf setzt alle Tools des Servers auf `REJECTED` und blockiert sie, bis der Server wieder freigegeben wird. Neue Tools eines bereits freigegebenen Servers starten wieder `PENDING`. Bei `jclaw.auth.enabled=true` sind die Endpunkte token- und rollengeschuetzt (System-Rolle; 401/403, auditiert).
+* **Sofortiger Widerruf:** Die Freigabe wird vor jedem Tool-Aufruf erneut aus dem Store gelesen. Ein Widerruf wirkt damit auch in laufenden Laeufen und bei bereits geladenem Tool-Schema; das Tool-Schema wird bei jedem Lauf neu gefiltert.
+* **Audit:** `mcp.consent.granted`, `mcp.consent.revoked` und `mcp.consent.blocked` protokollieren Entscheidungen und Blockaden ohne Secrets, Umgebungsvariablen oder Tool-Argumente (nur Server-ID, Toolname, Status und Grund).
+* **Vorfreigabe:** `jclaw.mcp.consent.auto-approve-servers` nimmt bewusst vertrauenswuerdige Server-IDs auf; deren neue oder noch `PENDING`-Eintraege werden als `APPROVED` registriert. Eine explizite Ablehnung bleibt erhalten. Leer = kein Server vorfreigegeben.
+* **Vorrang:** Tool-Policy, `CallerContext`, Sandbox, Hooks, Budget, Prompt-Injection-Schutz und Taint-Freigabe behalten Vorrang; eine MCP-Freigabe hebt keine dieser Grenzen auf.
+* **Opt-out:** `jclaw.mcp.consent.required=false` stellt das bisherige Verhalten wieder her und loggt beim Start eine Warnung. `jclaw.mcp.enabled=false` bleibt ein No-op.
 
 ## Web-Werkzeuge
 
@@ -833,6 +848,9 @@ Zusätzlich zur Agent-API stehen Gateway-Endpoints zur Verfügung:
 | `/api/v1/tool-approvals/{id}` | GET | Einzelne Freigabeanfrage inklusive Status, Ablaufzeit und Taint-Quellen |
 | `/api/v1/tool-approvals/{id}/approve` | POST | Freigabeanfrage durch Operator freigeben (single-use, wirkt nur fuer gebundenen Lauf/Tool/Argument-Hash) |
 | `/api/v1/tool-approvals/{id}/reject` | POST | Freigabeanfrage durch Operator ablehnen (blockiert den Aufruf fail-closed) |
+| `/api/v1/mcp/consent` | GET | MCP-Server und -Tools mit Freigabestatus (Issue #66) |
+| `/api/v1/mcp/consent/servers/{server}` | POST | MCP-Server freigeben (`APPROVED`) oder widerrufen (`REJECTED`, setzt alle Tools auf `REJECTED`) |
+| `/api/v1/mcp/consent/tools/{tool}` | POST | Einzelnes MCP-Tool freigeben (`APPROVED`) oder widerrufen (`REJECTED`) |
 | `/api/v1/cron-jobs` | GET | Alle Cron-Jobs auflisten |
 | `/api/v1/cron-jobs` | POST | Neuen Cron-Job erstellen (`{"name": "...", "cronExpression": "0 */6 * * *", "prompt": "..."}`) |
 | `/api/v1/cron-jobs/{id}` | GET | Einzelnen Cron-Job abfragen |
@@ -935,7 +953,7 @@ jclaw.security.audit.retention-days=30
 
 * **Hash-Kette:** Jedes Ereignis hat eine lueckenlose Sequenz (`sequence`), den `prev_hash` des Vorgaengers und einen `entry_hash` (SHA-256 ueber die kanonisch, laengenpraefixierte Kodierung aller Felder). Parallele Appends werden ueber eine Transaktion mit `SELECT ... FOR UPDATE` auf der Anchor-Zeile serialisiert und sind konfliktfrei.
 * **Anchor:** Die Tabelle `audit_anchor` haelt das Kettenende (`last_sequence`, `last_hash`) und die Retention-Grenze (`pruned_through_sequence`, `pruned_through_hash`). Die Verifikation erkennt geaenderte Ereignisse, geloeschte Ereignisse in der Mitte, Sequenzluecken, Umordnungen und ein Abschneiden am Ende; eine bereinigte Kette bleibt ab der Retention-Grenze weiter pruefbar.
-* **Ereignisse:** `auth.token_created`, `auth.token_deleted`, `auth.failed`, `rate_limit.exceeded`, `remote_control.access`, `tool.call` (inkl. Policy-/unbekanntem Tool und Hook-Blockade), `plugin.load` (inkl. Provenance und `before_install`-Hook), `secret_egress.blocked`, `prompt_injection.decision`, `agent.budget_exceeded`, `config.apply`, `channel.binding_created`, `channel.binding_deleted`, `channel.webhook_rejected`, `audit.retention` sowie `taint.approval_requested`, `taint.approval_granted`, `taint.approval_rejected`, `taint.approval_expired`, `taint.tool_blocked` und `taint.tool_executed`.
+* **Ereignisse:** `auth.token_created`, `auth.token_deleted`, `auth.failed`, `rate_limit.exceeded`, `remote_control.access`, `tool.call` (inkl. Policy-/unbekanntem Tool und Hook-Blockade), `plugin.load` (inkl. Provenance und `before_install`-Hook), `secret_egress.blocked`, `prompt_injection.decision`, `agent.budget_exceeded`, `config.apply`, `channel.binding_created`, `channel.binding_deleted`, `channel.webhook_rejected`, `audit.retention` sowie `taint.approval_requested`, `taint.approval_granted`, `taint.approval_rejected`, `taint.approval_expired`, `taint.tool_blocked`, `taint.tool_executed` sowie `mcp.consent.granted`, `mcp.consent.revoked` und `mcp.consent.blocked`.
 * **Redaktion:** Akteur, Ziel und Metadaten werden ueber den `CredentialLeakGuard` redigiert und gekuerzt. Roh-Tokens, Secrets, vollstaendige Prompts, Nachrichteninhalte, Tool-Argumente/-Ergebnisse werden nie gespeichert; verbotene Metadaten-Schluessel (z. B. `prompt`, `content`, `token`, `secret`) werden verworfen.
 * **Retention:** Aeltere Ereignisse werden als Praefix entfernt; der Anchor bewahrt die Grenze (`pruned_through_*`), die Bereinigung wird als `audit.retention` protokolliert. Die Pruefung laeuft bei aktivierter Retention gedrosselt beim Schreiben und ueber `AuditService.pruneExpired()`.
 * **Schreibfehler:** Schlaegt das Speichern fehl, wird der Fehler geloggt und `record` wirft `AuditWriteException` (HTTP 503); das Ereignis gilt nie als erfolgreich auditiert. Sicherheitskritische Gates wie Remote-Control lehnen den Zugriff dann fail-closed mit 503 ab; beobachtende Pfade nutzen `recordBestEffort` und setzen den Ablauf ohne Erfolgs-Audit fort.
@@ -949,7 +967,7 @@ API-Token-Authentifizierung für die REST-API:
 * **Aktivieren:** `jclaw.auth.enabled=true` in `application.properties` oder `openclaw.json`
 * **Token erstellen:** `POST /api/v1/auth/tokens` mit `{"name": "mein-token", "role": "system"}` — gibt das rohe Token nur einmalig zurück; Name und Rolle werden validiert, leere Namen, unbekannte Rollen und ueberschrittenes `jclaw.auth.max-tokens` werden mit HTTP 400 abgelehnt
 * **Token verwenden:** `Authorization: Bearer <token>` in HTTP-Headern
-* **Geschuetzte Auth-Endpunkte:** Bei `jclaw.auth.enabled=true` sind alle `/api/v1/auth/**`-Endpunkte nur mit gueltigem Token und der Rolle `system` nutzbar (normale Rollen erhalten 403, fehlende/ungueltige Tokens 401 mit `WWW-Authenticate: Bearer`); abgelehnte Zugriffe werden als `auth.failed` auditiert
+* **Geschuetzte Auth-Endpunkte:** Bei `jclaw.auth.enabled=true` sind alle `/api/v1/auth/**`- und `/api/v1/mcp/consent/**`-Endpunkte nur mit gueltigem Token und der Rolle `system` nutzbar (normale Rollen erhalten 403, fehlende/ungueltige Tokens 401 mit `WWW-Authenticate: Bearer`); abgelehnte Zugriffe werden als `auth.failed` auditiert
 * **Bootstrap ohne Token:** Wenn noch kein Token existiert, ist `POST /api/v1/auth/tokens` nur ueber Loopback (`127.0.0.1`/`::1`) oder mit dem konfigurierten Geheimnis `jclaw.auth.bootstrap-token` (Header `X-Bootstrap-Token` oder `Authorization: Bearer <bootstrap-token>`) erlaubt; sonst fail-closed 401/403 mit `auth.failed`
 * **Öffentliche Pfade:** `/api/v1/gateway/status`, `/api/v1/gateway/health`, `/api/v1/gateway/ready`, Static Resources und explizit konfigurierte `jclaw.auth.public-paths` sind ohne Token erreichbar. Muster matchen exakte Pfade oder volle Segmente (`/api/v1/foo` oeffnet `/api/v1/foo/bar`, aber nicht `/api/v1/foobar`); Wildcards wie `/**`, `..`, abschliessende Schraegstriche und Muster unter `/api/v1/auth` werden mit klarer Meldung abgelehnt
 * **Startwarnung:** Ist `jclaw.auth.enabled=false` und die API nicht nur an Loopback gebunden (Standardbindung oder z. B. `0.0.0.0`) oder sind Remote-Control/Channels aktiv, loggt der Start eine WARNung ohne Secrets

@@ -171,6 +171,56 @@ class AuthInterceptorTest {
     }
 
     @Test
+    void consentEndpointsRequireTokenWhenEnabled() throws Exception {
+        MockHttpServletRequest request = new MockHttpServletRequest("GET", "/api/v1/mcp/consent");
+        MockHttpServletResponse response = new MockHttpServletResponse();
+
+        assertThat(interceptor.preHandle(request, response, null)).isFalse();
+        assertThat(response.getStatus()).isEqualTo(401);
+        assertThat(response.getHeader("WWW-Authenticate")).isEqualTo("Bearer");
+        verify(auditService).recordBestEffort(eq(AuditEventTypes.AUTH_FAILED), eq(AuditOutcome.BLOCKED),
+                eq(AuditService.ANONYMOUS_ACTOR), isNull(), eq("/api/v1/mcp/consent"), any());
+    }
+
+    @Test
+    void consentEndpointsRejectNonSystemRoleWith403AndAudit() throws Exception {
+        when(authService.isValidToken("user-token")).thenReturn(true);
+        when(authService.findApiKeyByToken("user-token")).thenReturn(Optional.of(
+                new ApiKey("id-4", "bot", "hash", Instant.now(), "restricted")));
+
+        MockHttpServletRequest request = new MockHttpServletRequest("POST", "/api/v1/mcp/consent/servers/math");
+        request.addHeader("Authorization", "Bearer user-token");
+        MockHttpServletResponse response = new MockHttpServletResponse();
+
+        assertThat(interceptor.preHandle(request, response, null)).isFalse();
+        assertThat(response.getStatus()).isEqualTo(403);
+        ArgumentCaptor<Map<String, String>> metadata = ArgumentCaptor.forClass(Map.class);
+        verify(auditService).recordBestEffort(eq(AuditEventTypes.AUTH_FAILED), eq(AuditOutcome.BLOCKED),
+                eq(AuditService.ANONYMOUS_ACTOR), isNull(), eq("/api/v1/mcp/consent/servers/math"), metadata.capture());
+        assertThat(metadata.getValue()).containsEntry("reason", "insufficient_role");
+    }
+
+    @Test
+    void consentEndpointsAllowSystemRoleAndSimilarPrefixStaysRegularApi() {
+        when(authService.isValidToken("system-token")).thenReturn(true);
+        when(authService.findApiKeyByToken("system-token")).thenReturn(Optional.of(
+                new ApiKey("id-5", "admin", "hash", Instant.now(), ApiKey.SYSTEM_ROLE)));
+        MockHttpServletRequest consent = new MockHttpServletRequest("POST", "/api/v1/mcp/consent/tools/math_add");
+        consent.addHeader("Authorization", "Bearer system-token");
+
+        assertThat(interceptor.preHandle(consent, new MockHttpServletResponse(), null)).isTrue();
+        assertThat(consent.getAttribute(AuthInterceptor.ACTOR_ATTRIBUTE)).isEqualTo("token:id-5");
+
+        when(authService.isValidToken("user-token")).thenReturn(true);
+        when(authService.findApiKeyByToken("user-token")).thenReturn(Optional.of(
+                new ApiKey("id-6", "bot", "hash", Instant.now(), "restricted")));
+        MockHttpServletRequest similar = new MockHttpServletRequest("GET", "/api/v1/mcp/consent-aehnlich");
+        similar.addHeader("Authorization", "Bearer user-token");
+
+        assertThat(interceptor.preHandle(similar, new MockHttpServletResponse(), null)).isTrue();
+    }
+
+    @Test
     void allowsBootstrapFromLoopbackWhenNoTokensExist() {
         when(authService.listApiKeys()).thenReturn(List.of());
         MockHttpServletRequest request = new MockHttpServletRequest("POST", "/api/v1/auth/tokens");

@@ -3,6 +3,7 @@ package biz.brumm.conformity;
 import biz.brumm.config.AuditProperties;
 import biz.brumm.config.AuthProperties;
 import biz.brumm.config.GuardrailProperties;
+import biz.brumm.config.McpConsentProperties;
 import biz.brumm.config.PluginRuntimeProperties;
 import biz.brumm.config.PromptInjectionProperties;
 import biz.brumm.config.RateLimitProperties;
@@ -12,6 +13,7 @@ import biz.brumm.config.WebhookVerificationProperties;
 import biz.brumm.domain.service.AuditService;
 import biz.brumm.domain.service.ChannelWebhookVerifier;
 import biz.brumm.domain.service.CredentialLeakGuard;
+import biz.brumm.domain.service.McpConsentService;
 import biz.brumm.domain.service.PromptInjectionGuard;
 import biz.brumm.domain.service.SecretEgressGuard;
 import biz.brumm.domain.service.TaintTracker;
@@ -54,6 +56,8 @@ class GuardrailConformityTest {
     private TaintTrackingProperties taintTracking;
     @Autowired
     private WebhookVerificationProperties webhookVerification;
+    @Autowired
+    private McpConsentProperties mcpConsent;
 
     @Test
     void guardBeansAreWired() {
@@ -77,6 +81,9 @@ class GuardrailConformityTest {
                 .isNotNull();
         assertThat(context.getBean(ChannelWebhookVerifier.class))
                 .describedAs("ChannelWebhookVerifier muss als Bean verdrahtet sein.")
+                .isNotNull();
+        assertThat(context.getBean(McpConsentService.class))
+                .describedAs("McpConsentService muss als Bean verdrahtet sein.")
                 .isNotNull();
     }
 
@@ -145,6 +152,12 @@ class GuardrailConformityTest {
         assertThat(audit.retentionDays())
                 .describedAs("Ohne Konfiguration bleibt das Audit-Ledger unbegrenzt aufbewahrt.")
                 .isZero();
+        assertThat(mcpConsent.isRequired())
+                .describedAs("MCP-Freigabe muss standardmaessig fail-closed (required) sein.")
+                .isTrue();
+        assertThat(mcpConsent.autoApproveServers())
+                .describedAs("Ohne explizite Konfiguration wird kein MCP-Server automatisch freigegeben.")
+                .isEmpty();
     }
 
     @Test

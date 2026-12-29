@@ -1,6 +1,9 @@
 package biz.brumm.infrastructure.mcp;
 
 import biz.brumm.config.McpToolProperties;
+import biz.brumm.domain.model.McpServerInfo;
+import biz.brumm.domain.model.McpToolInfo;
+import biz.brumm.domain.service.McpConsentService;
 import io.modelcontextprotocol.client.McpClient;
 import io.modelcontextprotocol.client.McpSyncClient;
 import io.modelcontextprotocol.client.transport.HttpClientStreamableHttpTransport;
@@ -28,7 +31,9 @@ import java.util.Set;
  * bereinigten Server-Namen präfigiert ({@code <server>_<tool>}).
  *
  * <p>Tools mit {@code readOnlyHint=true} werden als read-only gemeldet (Issue #61); alle
- * anderen MCP-Tools gelten fail-closed als schreibend.</p>
+ * anderen MCP-Tools gelten fail-closed als schreibend. Mit verdrahtetem
+ * {@link McpConsentService} (Issue #66) werden Server/Tools registriert und jeder Aufruf
+ * unmittelbar vor der Ausfuehrung gegen die Betreiber-Freigabe geprueft.</p>
  */
 public final class McpToolRegistry implements AutoCloseable {
 
@@ -41,31 +46,78 @@ public final class McpToolRegistry implements AutoCloseable {
     private final List<McpSyncClient> clients;
     private final List<ToolCallback> toolCallbacks;
     private final Set<String> readOnlyToolNames;
+    private final Set<String> mcpToolNames;
+    private final List<McpServerInfo> servers;
+    private final List<McpToolInfo> tools;
+    private final McpConsentService consentService;
 
     public McpToolRegistry(List<McpSyncClient> clients) {
-        this.clients = List.copyOf(clients);
-        List<ToolCallback> callbacks = new ArrayList<>();
-        Set<String> readOnly = new LinkedHashSet<>();
-        for (McpSyncClient client : this.clients) {
-            registerClientTools(client, callbacks, readOnly);
-        }
-        this.toolCallbacks = List.copyOf(callbacks);
-        this.readOnlyToolNames = Set.copyOf(readOnly);
+        this(new ServerClients(legacyServerClients(clients)), null);
     }
 
-    private void registerClientTools(McpSyncClient client, List<ToolCallback> callbacks, Set<String> readOnly) {
+    public McpToolRegistry(List<McpSyncClient> clients, McpConsentService consentService) {
+        this(new ServerClients(legacyServerClients(clients)), consentService);
+    }
+
+    private McpToolRegistry(ServerClients serverClients, McpConsentService consentService) {
+        this.consentService = consentService;
+        List<McpSyncClient> clientList = new ArrayList<>();
+        List<ToolCallback> callbacks = new ArrayList<>();
+        Set<String> readOnly = new LinkedHashSet<>();
+        Set<String> toolNames = new LinkedHashSet<>();
+        List<McpServerInfo> serverInfos = new ArrayList<>();
+        List<McpToolInfo> toolInfos = new ArrayList<>();
+        for (ServerClient serverClient : serverClients.entries()) {
+            clientList.add(serverClient.client());
+            registerClientTools(serverClient, callbacks, readOnly, toolNames, serverInfos, toolInfos);
+        }
+        this.clients = List.copyOf(clientList);
+        this.toolCallbacks = List.copyOf(callbacks);
+        this.readOnlyToolNames = Set.copyOf(readOnly);
+        this.mcpToolNames = Set.copyOf(toolNames);
+        this.servers = List.copyOf(serverInfos);
+        this.tools = List.copyOf(toolInfos);
+        if (consentService != null) {
+            consentService.registerDiscovered(this.servers, this.tools);
+        }
+    }
+
+    private static List<ServerClient> legacyServerClients(List<McpSyncClient> clients) {
+        if (clients == null) {
+            return List.of();
+        }
+        return clients.stream()
+                .map(client -> new ServerClient(sanitize(serverName(client)), client))
+                .toList();
+    }
+
+    private void registerClientTools(ServerClient serverClient, List<ToolCallback> callbacks,
+                                     Set<String> readOnly, Set<String> toolNames,
+                                     List<McpServerInfo> serverInfos, List<McpToolInfo> toolInfos) {
+        McpSyncClient client = serverClient.client();
+        String displayName = serverName(client);
+        String serverId = serverClient.serverId() == null || serverClient.serverId().isBlank()
+                ? sanitize(displayName) : serverClient.serverId();
+        serverInfos.add(new McpServerInfo(serverId, displayName));
         McpSchema.ListToolsResult result = client.listTools();
-        List<McpSchema.Tool> tools = result == null || result.tools() == null ? List.of() : result.tools();
-        for (McpSchema.Tool tool : tools) {
-            String prefixedName = sanitize(serverName(client)) + "_" + sanitize(tool.name());
-            callbacks.add(SyncMcpToolCallback.builder()
+        List<McpSchema.Tool> discovered = result == null || result.tools() == null ? List.of() : result.tools();
+        for (McpSchema.Tool tool : discovered) {
+            String prefixedName = sanitize(displayName) + "_" + sanitize(tool.name());
+            boolean readOnlyHint = tool.annotations() != null && Boolean.TRUE.equals(tool.annotations().readOnlyHint());
+            ToolCallback delegate = SyncMcpToolCallback.builder()
                     .mcpClient(client)
                     .tool(tool)
                     .prefixedToolName(prefixedName)
-                    .build());
-            if (tool.annotations() != null && Boolean.TRUE.equals(tool.annotations().readOnlyHint())) {
+                    .build();
+            ToolCallback callback = consentService == null
+                    ? delegate : new McpConsentToolCallback(delegate, prefixedName, consentService);
+            callbacks.add(callback);
+            toolNames.add(prefixedName);
+            if (readOnlyHint) {
                 readOnly.add(prefixedName);
             }
+            toolInfos.add(new McpToolInfo(serverId, displayName, prefixedName, tool.name(),
+                    tool.description(), readOnlyHint));
         }
     }
 
@@ -78,23 +130,29 @@ public final class McpToolRegistry implements AutoCloseable {
         return FALLBACK_SERVER_NAME;
     }
 
+    /** Verbindet sich mit allen konfigurierten Servern (ohne Consent-Gate, Legacy/Test). */
+    public static McpToolRegistry connect(McpToolProperties properties) {
+        return connect(properties, null);
+    }
+
     /**
      * Verbindet sich mit allen konfigurierten Servern und liefert die fertige Registry.
-     * Scheitert eine Verbindung, wird sofort eine Ausnahme geworfen (Fail-Fast).
+     * Scheitert eine Verbindung, wird sofort eine Ausnahme geworfen (Fail-Fast). Die
+     * Konfigurationsnamen der Server dienen als stabile Server-IDs fuer die Freigabe.
      */
-    public static McpToolRegistry connect(McpToolProperties properties) {
-        List<McpSyncClient> clients = new ArrayList<>();
+    public static McpToolRegistry connect(McpToolProperties properties, McpConsentService consentService) {
+        List<ServerClient> serverClients = new ArrayList<>();
         Duration timeout = properties.effectiveRequestTimeout();
         for (Map.Entry<String, McpToolProperties.Server> entry : properties.servers().entrySet()) {
             log.info("Verbinde mit MCP-Server '{}' ...", entry.getKey());
             try {
-                clients.add(connect(entry.getValue(), timeout));
+                serverClients.add(new ServerClient(entry.getKey(), connect(entry.getValue(), timeout)));
             } catch (RuntimeException ex) {
                 throw new IllegalStateException(
                         "Verbindung zu MCP-Server '%s' fehlgeschlagen".formatted(entry.getKey()), ex);
             }
         }
-        return new McpToolRegistry(clients);
+        return new McpToolRegistry(new ServerClients(serverClients), consentService);
     }
 
     private static McpSyncClient connect(McpToolProperties.Server server, Duration requestTimeout) {
@@ -130,6 +188,29 @@ public final class McpToolRegistry implements AutoCloseable {
         return readOnlyToolNames;
     }
 
+    public List<McpServerInfo> servers() {
+        return servers;
+    }
+
+    public List<McpToolInfo> tools() {
+        return tools;
+    }
+
+    public boolean isMcpTool(String toolName) {
+        return mcpToolNames.contains(toolName);
+    }
+
+    /**
+     * Liefert true fuer Nicht-MCP-Tools und fuer MCP-Tools, die aktuell freigegeben sind.
+     * Nicht-MCP-Tools werden von der MCP-Freigabe nicht beruehrt.
+     */
+    public boolean isToolAllowedByConsent(String toolName) {
+        if (consentService == null || !mcpToolNames.contains(toolName)) {
+            return true;
+        }
+        return consentService.isApproved(toolName);
+    }
+
     @Override
     public void close() {
         for (McpSyncClient client : clients) {
@@ -139,6 +220,12 @@ public final class McpToolRegistry implements AutoCloseable {
                 log.warn("MCP-Client konnte nicht geschlossen werden.", ex);
             }
         }
+    }
+
+    private record ServerClient(String serverId, McpSyncClient client) {
+    }
+
+    private record ServerClients(List<ServerClient> entries) {
     }
 
     static String sanitize(String value) {
