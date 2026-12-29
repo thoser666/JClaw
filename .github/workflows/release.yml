@@ -27,14 +27,14 @@ jobs:
 
     # FÃ¼hrt Tests aus und baut das ausfÃ¼hrbare Boot-Jar (bricht bei Fehlern ab)
     - name: Build with Maven
-      run: ./mvnw -B clean package
+      run: ./mvnw -B verify
 
     # Versionsnummer aus dem Tag ableiten (fuehrendes 'v' entfernen)
     - name: Derive version from tag
       id: version
       run: echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
 
-    # Jar unter der Release-Version ablegen (unabhaengig von der pom-SNAPSHOT-Version)
+    # Jar unter der Release-Version ablegen (unabhaengig von der pom-Version)
     - name: Rename jar artifact
       run: |
         jar=$(ls target/jclaw-*.jar | grep -v '\.original$' | head -n 1)
