@@ -1,6 +1,5 @@
 package biz.brumm.infrastructure.adapter.out.persistence;
 
-import biz.brumm.domain.model.TaintSource;
 import biz.brumm.domain.model.ToolApprovalRequest;
 import biz.brumm.domain.model.ToolApprovalStatus;
 import biz.brumm.domain.port.out.ToolApprovalStore;
@@ -23,6 +22,7 @@ public class H2ToolApprovalStore implements ToolApprovalStore {
 
     private static final String SELECT_COLUMNS = "id, run_id, tool_name, argument_hash, argument_summary, "
             + "taint_sources, status, created_at, expires_at, decided_at, decided_by, used_at";
+    private static final String SELECT_PREFIX = "SELECT " + SELECT_COLUMNS + " FROM tool_approval";
 
     private final JdbcTemplate jdbc;
 
@@ -43,22 +43,21 @@ public class H2ToolApprovalStore implements ToolApprovalStore {
 
     @Override
     public Optional<ToolApprovalRequest> findById(String id) {
-        return jdbc.query("SELECT " + SELECT_COLUMNS + " FROM tool_approval WHERE id = ?", rowMapper(), id)
+        return jdbc.query(SELECT_PREFIX + " WHERE id = ?", rowMapper(), id)
                 .stream().findFirst();
     }
 
     @Override
     public List<ToolApprovalRequest> findByStatus(ToolApprovalStatus status) {
-        return jdbc.query("SELECT " + SELECT_COLUMNS + " FROM tool_approval WHERE status = ? "
-                + "ORDER BY created_at DESC, id DESC", rowMapper(), status.name());
+        return jdbc.query(SELECT_PREFIX + " WHERE status = ? ORDER BY created_at DESC, id DESC",
+                rowMapper(), status.name());
     }
 
     @Override
     public Optional<ToolApprovalRequest> findLatest(String runId, String toolName, String argumentHash,
                                                     ToolApprovalStatus status) {
-        return jdbc.query("SELECT " + SELECT_COLUMNS + " FROM tool_approval "
-                        + "WHERE run_id = ? AND tool_name = ? AND argument_hash = ? AND status = ? "
-                        + "ORDER BY created_at DESC, id DESC FETCH FIRST 1 ROWS ONLY",
+        return jdbc.query(SELECT_PREFIX + " WHERE run_id = ? AND tool_name = ? AND argument_hash = ? "
+                        + "AND status = ? ORDER BY created_at DESC, id DESC FETCH FIRST 1 ROWS ONLY",
                 rowMapper(), runId, toolName, argumentHash, status.name())
                 .stream().findFirst();
     }

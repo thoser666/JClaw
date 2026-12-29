@@ -54,6 +54,13 @@ public class ToolApprovalService {
     private static final String AGENT_ACTOR = "agent";
     private static final String UNKNOWN_RUN_ID = "run-unbekannt";
     private static final String EMPTY_ARGUMENTS = "{}";
+    private static final String META_APPROVAL_ID = "approvalId";
+    private static final String META_RUN_ID = "runId";
+    private static final String META_TOOL = "tool";
+    private static final String META_ARGUMENT_HASH = "argumentHash";
+    private static final String META_STATUS = "status";
+    private static final String META_RESULT_STATE = "resultState";
+    private static final String META_SOURCES = "sources";
 
     private final ToolApprovalStore store;
     private final TaintTracker taintTracker;
@@ -160,14 +167,14 @@ public class ToolApprovalService {
             return;
         }
         Map<String, String> metadata = new LinkedHashMap<>();
-        metadata.put("approvalId", gate.approvalId());
-        metadata.put("runId", gate.runId());
-        metadata.put("tool", gate.toolName());
-        metadata.put("argumentHash", gate.argumentHash());
-        metadata.put("status", ToolApprovalStatus.USED.name());
-        metadata.put("resultState", success ? "executed" : "failed");
+        metadata.put(META_APPROVAL_ID, gate.approvalId());
+        metadata.put(META_RUN_ID, gate.runId());
+        metadata.put(META_TOOL, gate.toolName());
+        metadata.put(META_ARGUMENT_HASH, gate.argumentHash());
+        metadata.put(META_STATUS, ToolApprovalStatus.USED.name());
+        metadata.put(META_RESULT_STATE, success ? "executed" : "failed");
         store.findById(gate.approvalId())
-                .ifPresent(request -> metadata.put("sources", summarizeSources(request.taintSources())));
+                .ifPresent(request -> metadata.put(META_SOURCES, summarizeSources(request.taintSources())));
         audit(AuditEventTypes.TAINT_TOOL_EXECUTED,
                 success ? AuditOutcome.ALLOWED : AuditOutcome.FAILED,
                 AGENT_ACTOR, gate.runId(), gate.toolName(), metadata);
@@ -204,7 +211,8 @@ public class ToolApprovalService {
         audit(eventType, outcome, decidedBy, updated.runId(), updated.toolName(),
                 requestMetadata(updated, resultState));
         log.info("Freigabeanfrage '{}' fuer Tool '{}' in Lauf '{}' durch '{}' {}.",
-                id, updated.toolName(), updated.runId(), decidedBy, resultState);
+                updated.id(), safeLog(updated.toolName()), safeLog(updated.runId()),
+                safeLog(decidedBy), resultState);
         return updated;
     }
 
@@ -267,13 +275,13 @@ public class ToolApprovalService {
 
     private void auditBlocked(ToolApprovalRequest request) {
         Map<String, String> metadata = new LinkedHashMap<>();
-        metadata.put("approvalId", request.id());
-        metadata.put("runId", request.runId());
-        metadata.put("tool", request.toolName());
-        metadata.put("argumentHash", request.argumentHash());
-        metadata.put("status", request.status().name());
-        metadata.put("resultState", "blocked");
-        metadata.put("sources", summarizeSources(request.taintSources()));
+        metadata.put(META_APPROVAL_ID, request.id());
+        metadata.put(META_RUN_ID, request.runId());
+        metadata.put(META_TOOL, request.toolName());
+        metadata.put(META_ARGUMENT_HASH, request.argumentHash());
+        metadata.put(META_STATUS, request.status().name());
+        metadata.put(META_RESULT_STATE, "blocked");
+        metadata.put(META_SOURCES, summarizeSources(request.taintSources()));
         audit(AuditEventTypes.TAINT_TOOL_BLOCKED, AuditOutcome.BLOCKED, AGENT_ACTOR,
                 request.runId(), request.toolName(), metadata);
     }
@@ -304,13 +312,13 @@ public class ToolApprovalService {
 
     private Map<String, String> requestMetadata(ToolApprovalRequest request, String resultState) {
         Map<String, String> metadata = new LinkedHashMap<>();
-        metadata.put("approvalId", request.id());
-        metadata.put("runId", request.runId());
-        metadata.put("tool", request.toolName());
-        metadata.put("argumentHash", request.argumentHash());
-        metadata.put("status", request.status().name());
-        metadata.put("sources", summarizeSources(request.taintSources()));
-        metadata.put("resultState", resultState);
+        metadata.put(META_APPROVAL_ID, request.id());
+        metadata.put(META_RUN_ID, request.runId());
+        metadata.put(META_TOOL, request.toolName());
+        metadata.put(META_ARGUMENT_HASH, request.argumentHash());
+        metadata.put(META_STATUS, request.status().name());
+        metadata.put(META_SOURCES, summarizeSources(request.taintSources()));
+        metadata.put(META_RESULT_STATE, resultState);
         return metadata;
     }
 
@@ -358,6 +366,13 @@ public class ToolApprovalService {
             return value;
         }
         return credentialLeakGuard.redact(value);
+    }
+
+    private static String safeLog(String value) {
+        if (value == null) {
+            return "";
+        }
+        return value.replace('\r', '_').replace('\n', '_');
     }
 
     private static String truncate(String value) {

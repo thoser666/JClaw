@@ -22,7 +22,7 @@ final class TaintSourceCodec {
         }
         try {
             return MAPPER.writeValueAsString(sources);
-        } catch (RuntimeException e) {
+        } catch (RuntimeException _) {
             return "[]";
         }
     }
@@ -34,7 +34,7 @@ final class TaintSourceCodec {
         try {
             TaintSource[] decoded = MAPPER.readValue(json, TaintSource[].class);
             return decoded == null ? List.of() : List.of(decoded);
-        } catch (RuntimeException e) {
+        } catch (RuntimeException _) {
             return List.of();
         }
     }
