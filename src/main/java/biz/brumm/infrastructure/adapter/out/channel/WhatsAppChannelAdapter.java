@@ -4,7 +4,9 @@ import biz.brumm.domain.model.Channel;
 import biz.brumm.domain.model.ChannelMessage;
 import biz.brumm.domain.model.ChannelType;
 import biz.brumm.domain.model.MessageDirection;
-import biz.brumm.domain.port.out.ChannelAdapter;
+import biz.brumm.domain.model.WebhookAuthResult;
+import biz.brumm.domain.model.WebhookRequest;
+import biz.brumm.domain.port.out.WebhookChannelAdapter;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -43,7 +45,7 @@ import java.util.UUID;
  */
 @Component
 @ConditionalOnProperty(prefix = "jclaw.channels", name = "enabled", havingValue = "true")
-public class WhatsAppChannelAdapter implements ChannelAdapter {
+public class WhatsAppChannelAdapter implements WebhookChannelAdapter {
 
     private static final Logger log = LoggerFactory.getLogger(WhatsAppChannelAdapter.class);
     private static final String DEFAULT_GRAPH_URL = "https://graph.facebook.com/v21.0";
@@ -51,6 +53,8 @@ public class WhatsAppChannelAdapter implements ChannelAdapter {
     private static final String CONFIG_PHONE_NUMBER_ID = "phoneNumberId";
     private static final String CONFIG_GRAPH_URL = "graphUrl";
     private static final String CONFIG_VERIFY_TOKEN = "verifyToken";
+    private static final String CONFIG_SIGNING_SECRET = "signingSecret";
+    private static final String CONFIG_APP_SECRET = "appSecret";
 
     private final HttpClient httpClient;
     private final ObjectMapper objectMapper;
@@ -111,12 +115,20 @@ public class WhatsAppChannelAdapter implements ChannelAdapter {
      */
     public String verifyWebhook(Channel channel, String mode, String verifyTokenIn, String challenge) {
         String expected = verifyToken(channel);
-        if (expected == null || expected.isBlank() || expected.equals(verifyTokenIn)) {
-            if ("subscribe".equals(mode) && challenge != null) {
-                return challenge;
-            }
+        if (expected != null && !expected.isBlank()
+                && WebhookCrypto.constantTimeEquals(expected, verifyTokenIn)
+                && "subscribe".equals(mode) && challenge != null) {
+            return challenge;
         }
         return null;
+    }
+
+    /** Prueft die Meta-Signatur {@code X-Hub-Signature-256} ueber den rohen Body. */
+    @Override
+    public WebhookAuthResult verifyInbound(Channel channel, WebhookRequest request) {
+        String secret = WebhookCrypto.configSecret(channel, CONFIG_SIGNING_SECRET, CONFIG_APP_SECRET);
+        return WebhookCrypto.verifyHmacSha256(secret, request.header("X-Hub-Signature-256"),
+                request.rawBodyBytes());
     }
 
     /**
@@ -124,6 +136,7 @@ public class WhatsAppChannelAdapter implements ChannelAdapter {
      * {@link ChannelMessage} (inbound). Liefert {@code null}, wenn keine Text-Nachricht enthalten ist
      * (z. B. Status-Updates, Medien ohne Text, eigene Nachrichten).
      */
+    @Override
     public ChannelMessage inboundFromWebhook(Channel channel, String rawPayload) {
         JsonNode body;
         try {

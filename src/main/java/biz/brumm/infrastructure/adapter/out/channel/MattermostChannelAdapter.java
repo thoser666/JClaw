@@ -4,7 +4,9 @@ import biz.brumm.domain.model.Channel;
 import biz.brumm.domain.model.ChannelMessage;
 import biz.brumm.domain.model.ChannelType;
 import biz.brumm.domain.model.MessageDirection;
-import biz.brumm.domain.port.out.ChannelAdapter;
+import biz.brumm.domain.model.WebhookAuthResult;
+import biz.brumm.domain.model.WebhookRequest;
+import biz.brumm.domain.port.out.WebhookChannelAdapter;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -47,7 +49,7 @@ import java.util.UUID;
  */
 @Component
 @ConditionalOnProperty(prefix = "jclaw.channels", name = "enabled", havingValue = "true")
-public class MattermostChannelAdapter implements ChannelAdapter {
+public class MattermostChannelAdapter implements WebhookChannelAdapter {
 
     private static final Logger log = LoggerFactory.getLogger(MattermostChannelAdapter.class);
     private static final String CONFIG_INCOMING_WEBHOOK_URL = "incomingWebhookUrl";
@@ -127,20 +129,30 @@ public class MattermostChannelAdapter implements ChannelAdapter {
     /**
      * Verifiziert den Token eines Outgoing-Webhook-Pushs gegen die Channel-Konfiguration.
      *
-     * @return {@code true}, wenn der Token passt – oder keine Verifikation konfiguriert ist.
+     * @return {@code true}, wenn der Token konstantzeitlich passt; ohne konfigurierten Token
+     *         false (fail-closed).
      */
     public boolean verifyWebhook(Channel channel, String token) {
-        String expected = configString(channel, CONFIG_OUTGOING_WEBHOOK_TOKEN);
-        if (expected == null || expected.isBlank()) {
-            return true;
+        return WebhookCrypto.verifyToken(configString(channel, CONFIG_OUTGOING_WEBHOOK_TOKEN), token).verified();
+    }
+
+    @Override
+    public WebhookAuthResult verifyInbound(Channel channel, WebhookRequest request) {
+        String token = WebhookCrypto.jsonField(objectMapper, request.rawBody(), "token");
+        if (token == null) {
+            token = WebhookCrypto.stripAuthPrefix(request.header("Authorization"));
         }
-        return expected.equals(token);
+        if (token == null) {
+            token = request.header("X-Webhook-Token");
+        }
+        return WebhookCrypto.verifyToken(configString(channel, CONFIG_OUTGOING_WEBHOOK_TOKEN), token);
     }
 
     /**
      * Parst einen Outgoing-Webhook-Payload in eine {@link ChannelMessage} (inbound).
      * Liefert {@code null}, wenn der Payload ungueltig ist oder keinen Text enthaelt.
      */
+    @Override
     public ChannelMessage inboundFromWebhook(Channel channel, String rawPayload) {
         JsonNode body;
         try {

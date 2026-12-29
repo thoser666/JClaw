@@ -198,6 +198,9 @@ Die JSON5-Datei wird beim Start automatisch geladen und überschreibt Werte aus 
 | `jclaw.cron.max-retries` | `3` | Maximale Wiederholungen bei Fehler |
 | `jclaw.channels.enabled` | `false` | Channel-System aktivieren (Deny-by-Default) |
 | `jclaw.channels.default-timeout` | `30` | Standard-Timeout für Channel-Adapter in Sekunden |
+| `jclaw.security.webhook.verification` | `required` | Webhook-Verifikation fuer eingehende Channel-Nachrichten: `required` (fail-closed: Token/Signatur, Zeitstempel-Toleranz, Replay-Schutz) oder `off` (expliziter, unsicherer Opt-out mit Startwarnung, Issue #64) |
+| `jclaw.security.webhook.timestamp-tolerance` | `PT5M` | Maximale Abweichung fuer Webhook-Zeitstempel und Replay-Fenster (ISO-8601-Dauer, positiv) |
+| `jclaw.security.webhook.max-body-bytes` | `1048576` | Maximale Groesse des rohen Webhook-Request-Bodys in Bytes; groessere Payloads werden mit HTTP 400 abgelehnt |
 | `jclaw.auth.enabled` | `false` | API-Token-Authentifizierung für alle `/api/**`-Endpunkte |
 | `jclaw.auth.public-paths` | `-` (leer) | Öffentliche Pfade ohne Auth (z. B. `/api/v1/gateway/status`) |
 | `jclaw.security.remote-control.enabled` | `false` | Schaltet die Fernsteuerungs-APIs (Computer Use, Browser-Relais) frei (Deny-by-Default; ohne Freigabe antworten sie mit 403) |
@@ -925,7 +928,7 @@ jclaw.security.audit.retention-days=30
 
 * **Hash-Kette:** Jedes Ereignis hat eine lueckenlose Sequenz (`sequence`), den `prev_hash` des Vorgaengers und einen `entry_hash` (SHA-256 ueber die kanonisch, laengenpraefixierte Kodierung aller Felder). Parallele Appends werden ueber eine Transaktion mit `SELECT ... FOR UPDATE` auf der Anchor-Zeile serialisiert und sind konfliktfrei.
 * **Anchor:** Die Tabelle `audit_anchor` haelt das Kettenende (`last_sequence`, `last_hash`) und die Retention-Grenze (`pruned_through_sequence`, `pruned_through_hash`). Die Verifikation erkennt geaenderte Ereignisse, geloeschte Ereignisse in der Mitte, Sequenzluecken, Umordnungen und ein Abschneiden am Ende; eine bereinigte Kette bleibt ab der Retention-Grenze weiter pruefbar.
-* **Ereignisse:** `auth.token_created`, `auth.token_deleted`, `auth.failed`, `remote_control.access`, `tool.call` (inkl. Policy-/unbekanntem Tool und Hook-Blockade), `plugin.load` (inkl. Provenance und `before_install`-Hook), `secret_egress.blocked`, `prompt_injection.decision`, `agent.budget_exceeded`, `config.apply`, `channel.binding_created`, `channel.binding_deleted`, `audit.retention` sowie `taint.approval_requested`, `taint.approval_granted`, `taint.approval_rejected`, `taint.approval_expired`, `taint.tool_blocked` und `taint.tool_executed`.
+* **Ereignisse:** `auth.token_created`, `auth.token_deleted`, `auth.failed`, `remote_control.access`, `tool.call` (inkl. Policy-/unbekanntem Tool und Hook-Blockade), `plugin.load` (inkl. Provenance und `before_install`-Hook), `secret_egress.blocked`, `prompt_injection.decision`, `agent.budget_exceeded`, `config.apply`, `channel.binding_created`, `channel.binding_deleted`, `channel.webhook_rejected`, `audit.retention` sowie `taint.approval_requested`, `taint.approval_granted`, `taint.approval_rejected`, `taint.approval_expired`, `taint.tool_blocked` und `taint.tool_executed`.
 * **Redaktion:** Akteur, Ziel und Metadaten werden ueber den `CredentialLeakGuard` redigiert und gekuerzt. Roh-Tokens, Secrets, vollstaendige Prompts, Nachrichteninhalte, Tool-Argumente/-Ergebnisse werden nie gespeichert; verbotene Metadaten-Schluessel (z. B. `prompt`, `content`, `token`, `secret`) werden verworfen.
 * **Retention:** Aeltere Ereignisse werden als Praefix entfernt; der Anchor bewahrt die Grenze (`pruned_through_*`), die Bereinigung wird als `audit.retention` protokolliert. Die Pruefung laeuft bei aktivierter Retention gedrosselt beim Schreiben und ueber `AuditService.pruneExpired()`.
 * **Schreibfehler:** Schlaegt das Speichern fehl, wird der Fehler geloggt und `record` wirft `AuditWriteException` (HTTP 503); das Ereignis gilt nie als erfolgreich auditiert. Sicherheitskritische Gates wie Remote-Control lehnen den Zugriff dann fail-closed mit 503 ab; beobachtende Pfade nutzen `recordBestEffort` und setzen den Ablauf ohne Erfolgs-Audit fort.
@@ -1119,6 +1122,18 @@ Abstraktionsschicht für externe Nachrichten-Plattformen (Telegram, Slack, Disco
 * **Adapter-Interface:** `ChannelAdapter`-Port — Channel-Adapter implementieren `send()`, `isAvailable()`, `startReceiving()`/`stopReceiving()`
 * **REST-API:** CRUD für Channels, Senden, Inbound-Verarbeitung, Bindungsverwaltung, Adapter-Liste
 
+#### Webhook-Verifikation (Issue #64)
+
+Eingehende Webhook-Nachrichten werden vor `ChannelService.handleInbound` verifiziert:
+
+* **Endpunkt:** `POST /api/v1/channels/{id}/inbound` — die Channel-ID aus dem Pfad ist massgeblich. Ein abweichendes `channelId` im Body wird mit HTTP 400 abgelehnt, bevor ein Adapter oder `handleInbound` laeuft.
+* **Modi:** `jclaw.security.webhook.verification=required` (Default, fail-closed) oder `off` (nur explizit, unsicher; beim Start wird gewarnt). In `off` bleibt der bisherige generische Body-Ablauf (`content`, optional `externalId`/`senderId`/`senderName`/`threadId`/`sessionId`) ohne Herkunftspruefung erhalten.
+* **Webhook-Adapter:** Mattermost und Synology Chat pruefen `outgoingWebhookToken`, Google Chat und Feishu `verifyToken`, WhatsApp die Meta-Signatur `X-Hub-Signature-256` (HMAC-SHA256 ueber den rohen Body, Secret `signingSecret` oder `appSecret`). Fehlt das Geheimnis, wird fail-closed mit HTTP 403 abgelehnt.
+* **Krypto:** Token werden konstantzeitlich verglichen; Signaturen nutzen den rohen Request-Body (HMAC-SHA256; Ed25519-Unterstuetzung im gemeinsamen Pruefer). Geheimnisse erscheinen nicht in Logs, Audit oder API-Antworten.
+* **Zeitstempel und Replay:** Der Zeitstempel kommt aus `X-Webhook-Timestamp` (oder anbieterspezifisch: Mattermost/Synology `timestamp`, Feishu `header.create_time`, WhatsApp `messages[0].timestamp`, Google Chat `message.createTime`; Sekunden, Millisekunden oder ISO-8601). Werte ausserhalb von `jclaw.security.webhook.timestamp-tolerance` oder ohne Zeitstempel werden abgelehnt. Bereits verarbeitete Event-/Message-IDs (Fallback: SHA-256 des Bodys) werden im Replay-Fenster mit HTTP 403 abgelehnt.
+* **Fehler und Audit:** Ungueltiges JSON, fehlende Pflichtfelder oder zu grosse Payloads liefern HTTP 400; unbekannte Channels 404; Verifikationsfehler 401/403. Jede Ablehnung speichert keine Nachricht, startet keinen Lauf und schreibt das Audit-Ereignis `channel.webhook_rejected` mit Channel-ID, Grund und gekuerzter, ueber `CredentialLeakGuard` redigierter Remote-Referenz.
+* **Unveraendert:** Polling-/Socket-Adapter (Telegram, Slack Socket Mode, Discord Gateway, IRC, E-Mail, X, ClickClack, Buzz) und der Versand bleiben unberuehrt; Prompt-Injection-Schutz, Tool-Policies, CallerContext und Taint-Tracking wirken weiter unabhaengig.
+
 #### Telegram (P3-02)
 
 Der `TelegramChannelAdapter` verbindet JClaw mit der Telegram Bot API über **Long-Polling**:
@@ -1193,13 +1208,14 @@ Der `WhatsAppChannelAdapter` verbindet JClaw mit WhatsApp über die **Meta Whats
       "token": "<META_ACCESS_TOKEN>",   // Pflicht – System-User-Token der Meta-App
       "phoneNumberId": "<PHONE_NUMBER_ID>", // Pflicht – WhatsApp Business Phone Number ID
       "graphUrl": "https://graph.facebook.com/v21.0", // optional, Graph-API-Basis-URL
-      "verifyToken": "<WEBHOOK_VERIFY_TOKEN>" // optional, für den Meta-Webhook-Handshake
+      "verifyToken": "<WEBHOOK_VERIFY_TOKEN>", // optional, für den Meta-Webhook-Handshake (GET)
+      "signingSecret": "<META_APP_SECRET>"     // Pflicht fuer Empfang (fail-closed) – Meta-App-Secret fuer X-Hub-Signature-256
     }
   }
   ```
   Voraussetzung: eine Meta-App mit **WhatsApp Business Platform-Cloud-API**-Produkt, ein System-User-Token und eine registrierte WhatsApp-Business-Telefonnummer.
 * **Senden:** `POST /api/v1/channels/{id}/send` — `POST {graphUrl}/{phoneNumberId}/messages` mit `Authorization: Bearer <token>` und `{"messaging_product":"whatsapp","to":…,"text":{"body":…}}`; `to` wird aus `threadId` bzw. `senderId` aufgelöst, die externe `messages[0].id` wird erfasst
-* **Empfangen:** push-basiert über den **Meta-Webhook** — Meta liefert Nachrichten per Webhook an deine URL (z. B. in den vorhandenen `POST /api/v1/channels/{id}/inbound`-Endpoint). Der Adapter liefert `verifyWebhook()` (Hub-Challenge-Handshake für den GET-Gegencheck) und `inboundFromWebhook()` (Parsen des Meta-Payloads in eine eingehende Nachricht)
+* **Empfangen:** push-basiert über den **Meta-Webhook** an `POST /api/v1/channels/{id}/inbound`. `verifyInbound()` prueft `X-Hub-Signature-256` (HMAC-SHA256 ueber den rohen Body) konstantzeitlich gegen `signingSecret` (Fallback `appSecret`) und lehnt ohne Geheimnis oder mit ungueltiger Signatur fail-closed ab; `inboundFromWebhook()` parst den Meta-Payload. Der Zeitstempel (`messages[0].timestamp` oder `X-Webhook-Timestamp`) muss innerhalb der Toleranz liegen; die Message-ID wird gegen Replay geprueft. Der GET-Handshake `verifyWebhook()` vergleicht `verifyToken` konstantzeitlich und lehnt ohne konfiguriertes `verifyToken` ab.
 * **Verfügbarkeit:** `isAvailable()` liefert `true`, wenn der Channel aktiv ist und `token` sowie `phoneNumberId` gesetzt sind
 
 #### IRC (P3-06)
@@ -1262,14 +1278,14 @@ Der `MattermostChannelAdapter` verbindet JClaw über **Webhooks** mit Mattermost
     "type": "MATTERMOST",
     "config": {
       "incomingWebhookUrl": "https://mm.example.org/hooks/abc123", // Pflicht – Incoming-Webhook-URL (Senden)
-      "outgoingWebhookToken": "mm-token", // optional – Token des Outgoing-Webhooks (Empfangs-Verifikation)
+      "outgoingWebhookToken": "mm-token", // Pflicht fuer Empfang (fail-closed) – Token des Outgoing-Webhooks
       "channel": "town-square",           // optional – Channel-Override im Payload
       "username": "jclaw"                 // optional – Anzeigename des Bots
     }
   }
   ```
 * **Senden:** `POST /api/v1/channels/{id}/send` — `POST` des JSON-Payloads `{"channel":…,"username":…,"text":…}` an den Incoming Webhook; Ziel aus `threadId` bzw. `senderId` (ohne Ziel übernimmt der Webhook seinen Default-Channel)
-* **Empfangen (push-basiert):** Der Mattermost-Outgoing-Webhook `POST`et an JClaw; `verifyWebhook()` prüft den `token` gegen `outgoingWebhookToken` (ohne konfigurierten Token werden Pushes akzeptiert), `inboundFromWebhook()` parsed den Payload (`user_id`→senderId, `channel_id`→threadId, `post_id`→externalId) und entfernt ein gesetztes `trigger_word` aus dem Text
+* **Empfangen (push-basiert):** Der Mattermost-Outgoing-Webhook `POST`et an `POST /api/v1/channels/{id}/inbound`; `verifyInbound()` prüft den `token` (Payload oder `Authorization`/`X-Webhook-Token`) konstantzeitlich gegen `outgoingWebhookToken` und lehnt ohne konfiguriertes Geheimnis fail-closed ab; `inboundFromWebhook()` parsed den Payload (`user_id`→senderId, `channel_id`→threadId, `post_id`→externalId) und entfernt ein gesetztes `trigger_word` aus dem Text. Der Zeitstempel (`timestamp` im Payload oder `X-Webhook-Timestamp`) muss innerhalb der Toleranz liegen; Replays werden abgelehnt.
 * **Verfügbarkeit:** `isAvailable()` liefert `true`, wenn der Channel aktiv ist und `incomingWebhookUrl` gesetzt ist
 
 #### Google Chat (P3-06)
@@ -1283,12 +1299,12 @@ Der `GoogleChatChannelAdapter` verbindet JClaw über **Webhooks** mit Google Cha
     "type": "GOOGLE_CHAT",
     "config": {
       "webhookUrl": "https://chat.googleapis.com/v1/spaces/AAA/messages?key=...&token=..", // Pflicht – Incoming-Webhook-URL (Senden)
-      "verifyToken": "gc-token" // optional – Token für die Empfangs-Verifikation
+      "verifyToken": "gc-token" // Pflicht fuer Empfang (fail-closed) – Token für die Empfangs-Verifikation
     }
   }
   ```
 * **Senden:** `POST /api/v1/channels/{id}/send` — `POST` des JSON-Payloads `{"text": "..."}` an den Incoming Webhook; die erzeugte Nachricht (`name` = `spaces/.../messages/...`) wird als `externalId` übernommen
-* **Empfangen (push-basiert):** Google-Chat-Ereignis-Webhooks (Bot-Erwähnungen) `POST`en an JClaw; `verifyWebhook()` prüft den Token gegen `verifyToken` (ohne konfigurierten Token werden Pushes akzeptiert), `inboundFromWebhook()` parsed den Payload (`argumentText`→content mit Erwähnungs-Stripping, `sender.name`→senderId, `space.name`→threadId, `message.name`→externalId)
+* **Empfangen (push-basiert):** Google-Chat-Ereignis-Webhooks (Bot-Erwähnungen) `POST`en an `POST /api/v1/channels/{id}/inbound`; `verifyInbound()` prüft den Token (`Authorization: Bearer`, `X-Webhook-Token`, `X-Google-Chat-Token`, Query `token` oder Payload `token`) konstantzeitlich gegen `verifyToken` und lehnt ohne konfiguriertes Geheimnis fail-closed ab; `inboundFromWebhook()` parsed den Payload (`argumentText`→content mit Erwähnungs-Stripping, `sender.name`→senderId, `space.name`→threadId, `message.name`→externalId). Der Zeitstempel (`X-Webhook-Timestamp`, Payload `timestamp` oder `message.createTime`) muss innerhalb der Toleranz liegen; Replays werden abgelehnt.
 * **Verfügbarkeit:** `isAvailable()` liefert `true`, wenn der Channel aktiv ist und `webhookUrl` gesetzt ist
 
 #### Feishu (P3-06)
@@ -1302,12 +1318,12 @@ Der `FeishuChannelAdapter` verbindet JClaw über **Webhooks** mit Feishu (Lark) 
     "type": "FEISHU",
     "config": {
       "webhookUrl": "https://open.feishu.cn/open-apis/bot/v2/hook/abc123", // Pflicht – Incoming-Webhook-URL (Senden)
-      "verifyToken": "fs-token" // optional – Token für die Empfangs-Verifikation
+      "verifyToken": "fs-token" // Pflicht fuer Empfang (fail-closed) – Token für die Empfangs-Verifikation
     }
   }
   ```
 * **Senden:** `POST /api/v1/channels/{id}/send` — `POST` des JSON-Payloads `{"msg_type":"text","content":{"text":"..."}}` an den Incoming Webhook; die erzeugte Nachricht (`data.message_id`) wird bei `code==0` als `externalId` übernommen
-* **Empfangen (push-basiert):** Die Feishu-Event-Subscription (`event_callback`) `POST`et an JClaw; `verifyWebhook()` prüft den Token gegen `verifyToken` (ohne konfigurierten Token werden Pushes akzeptiert), `inboundFromWebhook()` parsed Text-Events (`message_type=="text"` → `content.text`, `sender.sender_id.user_id`→senderId, `message.chat_id`→threadId, `message.message_id`→externalId)
+* **Empfangen (push-basiert):** Die Feishu-Event-Subscription (`event_callback`) `POST`et an `POST /api/v1/channels/{id}/inbound`; `verifyInbound()` prüft den `token` (Payload `token`, `X-Lark-Request-Token` oder `X-Webhook-Token`) konstantzeitlich gegen `verifyToken` und lehnt ohne konfiguriertes Geheimnis fail-closed ab; `inboundFromWebhook()` parsed Text-Events (`message_type=="text"` → `content.text`, `sender.sender_id.user_id`→senderId, `message.chat_id`→threadId, `message.message_id`→externalId). Der Zeitstempel (`header.create_time` oder `X-Webhook-Timestamp`) muss innerhalb der Toleranz liegen; Replays werden abgelehnt.
 * **Verfügbarkeit:** `isAvailable()` liefert `true`, wenn der Channel aktiv ist und `webhookUrl` gesetzt ist
 
 #### Synology Chat (P3-06)
@@ -1321,13 +1337,13 @@ Der `SynologyChatChannelAdapter` verbindet JClaw über **Webhooks** mit Synology
     "type": "SYNOSOLOGY_CHAT",
     "config": {
       "incomingWebhookUrl": "https://synology:5000/webhook/abc123", // Pflicht – Incoming-Webhook-URL (Senden)
-      "outgoingWebhookToken": "sc-token", // optional – Token des Outgoing-Webhooks (Empfangs-Verifikation)
+      "outgoingWebhookToken": "sc-token", // Pflicht fuer Empfang (fail-closed) – Token des Outgoing-Webhooks
       "channel": "#general"                // optional – Standard-Channel-Override
     }
   }
   ```
 * **Senden:** `POST /api/v1/channels/{id}/send` — `POST` des JSON-Payloads `{"text":"...","channel_name":"..."}` an den Incoming Webhook; Ziel aus `threadId`/`senderId` mit Fallback auf den konfigurierten `channel`
-* **Empfangen (push-basiert):** Der Synology-Outgoing-Webhook `POST`et an JClaw; `verifyWebhook()` prüft den `token` gegen `outgoingWebhookToken` (ohne konfigurierten Token werden Pushes akzeptiert), `inboundFromWebhook()` parsed den Payload (`user_id`→senderId, `channel_id`→threadId mit Fallback auf `channel_name`, `post_id`→externalId)
+* **Empfangen (push-basiert):** Der Synology-Outgoing-Webhook `POST`et an `POST /api/v1/channels/{id}/inbound`; `verifyInbound()` prüft den `token` (Payload, `Authorization` oder `X-Webhook-Token`) konstantzeitlich gegen `outgoingWebhookToken` und lehnt ohne konfiguriertes Geheimnis fail-closed ab; `inboundFromWebhook()` parsed den Payload (`user_id`→senderId, `channel_id`→threadId mit Fallback auf `channel_name`, `post_id`→externalId). Der Zeitstempel (`timestamp` im Payload oder `X-Webhook-Timestamp`) muss innerhalb der Toleranz liegen; Replays werden abgelehnt.
 * **Verfügbarkeit:** `isAvailable()` liefert `true`, wenn der Channel aktiv ist und `incomingWebhookUrl` gesetzt ist
 
 #### X / Twitter Direct Messages (P3-06)

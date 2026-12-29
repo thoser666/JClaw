@@ -156,11 +156,11 @@ class GoogleChatChannelAdapterTest {
     }
 
     @Test
-    void verifyWebhookWithoutConfiguredTokenAccepts() {
+    void verifyWebhookWithoutConfiguredTokenRejects() {
         GoogleChatChannelAdapter adapter = new GoogleChatChannelAdapter();
         Channel ch = channel("http://localhost:1", Map.of());
 
-        assertThat(adapter.verifyWebhook(ch, "anything")).isTrue();
+        assertThat(adapter.verifyWebhook(ch, "anything")).isFalse();
     }
 
     @Test

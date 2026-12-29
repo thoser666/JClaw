@@ -144,6 +144,10 @@ class WhatsAppChannelAdapterTest {
                 .isEqualTo("challenge-abc");
         assertThat(adapter.verifyWebhook(ch, "wrong", "sekret", "challenge-abc")).isNull();
         assertThat(adapter.verifyWebhook(ch, "subscribe", "falsch", "challenge-abc")).isNull();
+
+        Channel withoutToken = new Channel("w2", "x", ChannelType.WHATSAPP, true,
+                Map.of("token", "t", "phoneNumberId", "1"), Instant.now(), Instant.now());
+        assertThat(adapter.verifyWebhook(withoutToken, "subscribe", "anything", "challenge-abc")).isNull();
     }
 
     @Test

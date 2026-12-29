@@ -78,7 +78,7 @@ class ApiSurfaceConformityTest {
             "DELETE /api/v1/channels/{id}",
             "POST /api/v1/channels/{id}/send",
             "POST /api/v1/channels/{id}/media",
-            "POST /api/v1/channels/inbound",
+            "POST /api/v1/channels/{id}/inbound",
             "GET /api/v1/channels/{id}/bindings",
             "POST /api/v1/channels/{id}/bindings",
             "DELETE /api/v1/channels/bindings/{bindingId}",

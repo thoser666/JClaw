@@ -4,7 +4,9 @@ import biz.brumm.domain.model.Channel;
 import biz.brumm.domain.model.ChannelMessage;
 import biz.brumm.domain.model.ChannelType;
 import biz.brumm.domain.model.MessageDirection;
-import biz.brumm.domain.port.out.ChannelAdapter;
+import biz.brumm.domain.model.WebhookAuthResult;
+import biz.brumm.domain.model.WebhookRequest;
+import biz.brumm.domain.port.out.WebhookChannelAdapter;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -45,7 +47,7 @@ import java.util.UUID;
  */
 @Component
 @ConditionalOnProperty(prefix = "jclaw.channels", name = "enabled", havingValue = "true")
-public class FeishuChannelAdapter implements ChannelAdapter {
+public class FeishuChannelAdapter implements WebhookChannelAdapter {
 
     private static final Logger log = LoggerFactory.getLogger(FeishuChannelAdapter.class);
     private static final String CONFIG_WEBHOOK_URL = "webhookUrl";
@@ -124,20 +126,30 @@ public class FeishuChannelAdapter implements ChannelAdapter {
     /**
      * Verifiziert den Token eines Event-Callback-Pushs gegen die Channel-Konfiguration.
      *
-     * @return {@code true}, wenn der Token passt – oder keine Verifikation konfiguriert ist.
+     * @return {@code true}, wenn der Token konstantzeitlich passt; ohne konfigurierten Token
+     *         false (fail-closed).
      */
     public boolean verifyWebhook(Channel channel, String token) {
-        String expected = configString(channel, CONFIG_VERIFY_TOKEN);
-        if (expected == null || expected.isBlank()) {
-            return true;
+        return WebhookCrypto.verifyToken(configString(channel, CONFIG_VERIFY_TOKEN), token).verified();
+    }
+
+    @Override
+    public WebhookAuthResult verifyInbound(Channel channel, WebhookRequest request) {
+        String token = WebhookCrypto.jsonField(objectMapper, request.rawBody(), "token");
+        if (token == null) {
+            token = request.header("X-Lark-Request-Token");
         }
-        return expected.equals(token);
+        if (token == null) {
+            token = request.header("X-Webhook-Token");
+        }
+        return WebhookCrypto.verifyToken(configString(channel, CONFIG_VERIFY_TOKEN), token);
     }
 
     /**
      * Parst ein Feishu-Event-Callback-Payload in eine {@link ChannelMessage} (inbound).
      * Liefert {@code null}, wenn kein Text-Ereignis mit gueltigem Inhalt vorliegt.
      */
+    @Override
     public ChannelMessage inboundFromWebhook(Channel channel, String rawPayload) {
         JsonNode body;
         try {
