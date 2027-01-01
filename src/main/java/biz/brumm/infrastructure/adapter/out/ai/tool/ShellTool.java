@@ -1,6 +1,7 @@
 package biz.brumm.infrastructure.adapter.out.ai.tool;
 
 import biz.brumm.domain.port.out.AgentTool;
+import biz.brumm.infrastructure.process.MinimalEnvironment;
 import org.springframework.ai.tool.annotation.Tool;
 import org.springframework.ai.tool.annotation.ToolParam;
 
@@ -54,6 +55,8 @@ public class ShellTool implements AgentTool {
             ProcessBuilder processBuilder = new ProcessBuilder(shellCommand(command))
                     .directory(workdir.toFile())
                     .redirectErrorStream(true);
+            // Sicherheits-Baseline (Issue #67): keine geerbten Host-Umgebungsvariablen.
+            MinimalEnvironment.applyTo(processBuilder);
             process = processBuilder.start();
         } catch (IOException e) {
             return "Fehler: Befehl konnte nicht gestartet werden: " + e.getMessage();

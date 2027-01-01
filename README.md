@@ -358,7 +358,7 @@ module.exports = definePluginEntry({
 });
 ```
 
-Tools, Commands und Hooks werden zur Laufzeit registriert (`plugin.load`/`plugin.unload`); `before_tool_call`/`after_tool_call`-Hooks laufen beim Tool-Aufruf (Blocking via Fehlercode `-32005`). Der Java-Kern erreicht den gesamten Hook-Katalog außerdem als **Registrierungs-API** über `plugin.callHook` (P4-01-Folgearbeit): `PluginHookDispatcher` als Domain-Port (`dispatch(event, name, ctx)` → `HookOutcome` mit `blocked`/`message`) ist in den Channel-, Session-, Agent- (blockbar → `AgentResponse.blocked`), Cron- und Skill-Fluss sowie den Ollama-Adapter verdrahtet; ohne aktivierte Laufzeit greift eine No-op-Bean, die immer durchläuft. Bundles ohne Entry-Point bleiben Control-Plane-only. Im Bundle-Modus werden auch echte ESM-Bundles geladen (`.mjs`/`.mts` oder package.json `"type":"module"`): deterministischer ESM→CommonJS-Transform mit den SDK-Subpath-Imports `openclaw/plugin-sdk(,/plugin-entry)`/`openclaw-plugin(,/channel)` als Laufzeit-Boundary (Spiegel-Test 952-961). Voraussetzung: Node.js auf dem Zielsystem (für TypeScript-Entries ≥ 22.6). Details und Protokoll: [docs/bridge-protocol.md](docs/bridge-protocol.md) §8.
+Tools, Commands und Hooks werden zur Laufzeit registriert (`plugin.load`/`plugin.unload`); `before_tool_call`/`after_tool_call`-Hooks laufen beim Tool-Aufruf (Blocking via Fehlercode `-32005`). Der Java-Kern erreicht den gesamten Hook-Katalog außerdem als **Registrierungs-API** über `plugin.callHook` (P4-01-Folgearbeit): `PluginHookDispatcher` als Domain-Port (`dispatch(event, name, ctx)` → `HookOutcome` mit `blocked`/`message`) ist in den Channel-, Session-, Agent- (blockbar → `AgentResponse.blocked`), Cron- und Skill-Fluss sowie den Ollama-Adapter verdrahtet; ohne aktivierte Laufzeit greift eine No-op-Bean, die immer durchläuft. Bundles ohne Entry-Point bleiben Control-Plane-only. Im Bundle-Modus werden auch echte ESM-Bundles geladen (`.mjs`/`.mts` oder package.json `"type":"module"`): deterministischer ESM→CommonJS-Transform mit den SDK-Subpath-Imports `openclaw/plugin-sdk(,/plugin-entry)`/`openclaw-plugin(,/channel)` als Laufzeit-Boundary (Spiegel-Test 952-961). Voraussetzung: Node.js auf dem Zielsystem (für TypeScript-Entries ≥ 22.6). Der Node-Sidecar startet mit derselben minimalen Umgebung ohne geerbte Host-Variablen (Sicherheits-Baseline, Issue #67). Details und Protokoll: [docs/bridge-protocol.md](docs/bridge-protocol.md) §8.
 
 ## Datei-Werkzeuge
 
@@ -405,6 +405,7 @@ Sobald `jclaw.agent.shelltool.enabled=true` gesetzt ist, erhält der Agent das W
 * Befehle laufen im konfigurierten `workdir` (Standard: aktuelles Verzeichnis).
 * Ein Befehl wird nach `jclaw.agent.shelltool.timeout-seconds` Sekunden abgebrochen (inkl. Kindprozessen).
 * Die Ausgabe wird auf `jclaw.agent.shelltool.max-output-chars` Zeichen gekürzt; auch Exit-Codes werden gemeldet.
+* Der Prozess startet mit einer minimalen Umgebung ohne geerbte Host-Variablen: gesetzt sind nur `PATH` und `TMPDIR` (unter Windows `SystemRoot`, `SystemDrive`, `COMSPEC`, `PATH`, `PATHEXT`, `TEMP`, `TMP`). Tokens, API-Keys oder Profilpfade aus der Host-Umgebung sind im Befehl nicht sichtbar (Sicherheits-Baseline, Issue #67).
 
 **Sicherheitshinweis:** Shell-Ausführung ist mächtig und riskant. Standardmäßig ist das Werkzeug deaktiviert — aktivieren Sie es nur in kontrollierten Umgebungen.
 

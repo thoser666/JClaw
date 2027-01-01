@@ -1,5 +1,6 @@
 package biz.brumm.infrastructure.sidecar;
 
+import biz.brumm.infrastructure.process.MinimalEnvironment;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import tools.jackson.databind.JsonNode;
@@ -396,7 +397,10 @@ public class NodeSidecarBridge implements Closeable {
         try {
             scriptFile = Files.createTempFile("jclaw-sidecar-", ".js");
             Files.writeString(scriptFile, script, StandardCharsets.UTF_8);
-            process = new ProcessBuilder("node", scriptFile.toString()).start();
+            ProcessBuilder processBuilder = new ProcessBuilder("node", scriptFile.toString()); // NOSONAR - "node" wird bewusst ueber den Host-PATH aufgeloest; der Kindprozess erbt ihn nicht.
+            // Sicherheits-Baseline (Issue #67): keine geerbten Host-Umgebungsvariablen.
+            MinimalEnvironment.applyTo(processBuilder);
+            process = processBuilder.start();
             this.process = process;
             this.scriptFile = scriptFile;
             this.stdin = new BufferedWriter(new OutputStreamWriter(process.getOutputStream(), StandardCharsets.UTF_8));
