@@ -46,6 +46,7 @@ jobs:
         SCAN_DAYS: "${{ inputs.scan_days || '7' }}"
         NEXT_ID: "${{ inputs.next_id || 'P4-18' }}"
       run: |
+        set -euo pipefail
         bash .github/scripts/openclaw-monitor-roadmap.sh | tee /tmp/openclaw-monitor-roadmap.log
         # NEWS_DETECTED / TITLE / BODY_FILE aus der letzten Zeilenausgabe übernehmen
         NEWS_DETECTED="$(grep -E '^NEWS_DETECTED=' /tmp/openclaw-monitor-roadmap.log | tail -1 | cut -d= -f2)"

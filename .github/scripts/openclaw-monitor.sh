@@ -39,12 +39,17 @@ die() { echo "❌ $*" >&2; exit 1; }
 info() { echo "ℹ️  $*"; }
 ok()   { echo "✅ $*"; }
 
-# Extrahiert den stabilen numerischen Versionskern (YYYY.M.P) aus einem Tag-Namen.
-# Beispiele: "v2026.8.2" -> 2026.8.2 | "2026.7.1-1" -> 2026.7.1 | "2026.8.1-beta.2" -> 2026.8.1
+# Extrahiert den stabilen Versionskern (YYYY.M.P) aus einem Tag-Namen.
+# Beispiele: "v2026.8.2" -> 2026.8.2 | "2026.7.1-1" -> 2026.7.1
+# Pre-Release-Tags (z. B. "2026.8.1-beta.2") und Nicht-Versions-Tags liefern einen leeren Wert.
 stable_core() {
-  local tag="$1"
-  tag="${tag#v}"
-  sed -E 's/^([0-9]+\.[0-9]+\.[0-9]+).*/\1/' <<<"$tag"
+  local tag="${1#v}"
+  case "$tag" in
+    *-alpha*|*-beta*|*-rc*) return 0 ;;
+  esac
+  if [[ "$tag" =~ ^([0-9]+\.[0-9]+\.[0-9]+) ]]; then
+    printf '%s\n' "${BASH_REMATCH[1]}"
+  fi
 }
 
 # Vergleicht zwei Versionen a b: gibt 0 (true) aus, wenn a > b (sort -V nutzt Datums-/SemVer-Ordnung).
@@ -69,11 +74,12 @@ RELEASES_JSON="$(gh api "repos/$UPSTREAM/releases?per_page=$LAST_N")" || die "Re
 
 # Höchste stabile Basis über alle abgerufenen Releases bestimmen.
 LATEST_STABLE=""
-mapfile -t TAGS < <(jq -r '.[] | .tag_name' <<<"$RELEASES_JSON")
+# Draft- und Pre-Release-Flags der API beachten; Tag-Suffixe prueft zusaetzlich stable_core().
+mapfile -t TAGS < <(jq -r '.[] | select(.draft | not) | select(.prerelease | not) | .tag_name' <<<"$RELEASES_JSON")
 for tag in "${TAGS[@]}"; do
   core=$(stable_core "$tag")
-  if [ -z "$core" ] || [ "$core" = "$tag" ]; then
-    continue  # kein YYYY.M.P-Muster → ignorieren (z. B. Pre-Release ohne Basis)
+  if [ -z "$core" ]; then
+    continue  # Pre-Release oder kein YYYY.M.P-Muster → ignorieren
   fi
   if [ -z "$LATEST_STABLE" ] || version_gt "$core" "$LATEST_STABLE"; then
     LATEST_STABLE="$core"

@@ -1,0 +1,170 @@
+#!/usr/bin/env bash
+# Tests fuer setup.sh auf Linux, macOS und Windows (Git Bash).
+# Prueft Syntax, Hilfe, Parameterpruefung und den Doctor-Check.
+set -uo pipefail
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+cd "${ROOT_DIR}"
+
+FAILURES=0
+MOCK_PID=""
+MOCK_PORT=""
+
+stop_mock() {
+    if [ -n "${MOCK_PID}" ]; then
+        kill "${MOCK_PID}" 2>/dev/null || true
+        wait "${MOCK_PID}" 2>/dev/null || true
+        MOCK_PID=""
+    fi
+}
+trap stop_mock EXIT
+
+pass() { echo "PASS: $*"; }
+fail_test() { echo "FAIL: $*" >&2; FAILURES=$((FAILURES + 1)); }
+
+run_setup() {
+    OUTPUT="$("$@" 2>&1)"
+    RC=$?
+}
+
+expect_rc() {
+    if [ "${RC}" -eq "$1" ]; then
+        pass "$2"
+    else
+        fail_test "$2: Exit-Code ${RC}, erwartet $1"
+        printf '%s\n' "${OUTPUT}" >&2
+    fi
+}
+
+expect_output() {
+    if printf '%s' "${OUTPUT}" | grep -Fq -- "$1"; then
+        pass "$2"
+    else
+        fail_test "$2: Ausgabe enthaelt nicht '$1'"
+        printf '%s\n' "${OUTPUT}" >&2
+    fi
+}
+
+port_in_use() {
+    (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null
+}
+
+find_free_port() {
+    local port=18081
+    while [ "${port}" -lt 18150 ]; do
+        if ! port_in_use "${port}"; then
+            echo "${port}"
+            return 0
+        fi
+        port=$((port + 1))
+    done
+    return 1
+}
+
+find_python() {
+    local candidate
+    for candidate in python3 python; do
+        if command -v "${candidate}" >/dev/null 2>&1 && "${candidate}" --version >/dev/null 2>&1; then
+            printf '%s\n' "${candidate}"
+            return 0
+        fi
+    done
+    return 1
+}
+
+start_mock() {
+    stop_mock
+    "${PYTHON}" .github/scripts/mock-jclaw.py --port "${MOCK_PORT}" "$@" >/dev/null 2>&1 &
+    MOCK_PID=$!
+    local i=0
+    while [ "${i}" -lt 100 ]; do
+        if port_in_use "${MOCK_PORT}"; then
+            return 0
+        fi
+        sleep 0.1
+        i=$((i + 1))
+    done
+    return 1
+}
+
+# --- Syntax und Hilfe
+if bash -n setup.sh; then pass "Syntax: bash -n setup.sh"; else fail_test "Syntax: bash -n setup.sh"; fi
+
+run_setup ./setup.sh --help
+expect_rc 0 "Hilfe: Exit-Code 0"
+expect_output "--doctor" "Hilfe nennt --doctor"
+
+# --- Parameterpruefung
+run_setup ./setup.sh --port 0
+expect_rc 2 "Port 0 wird abgelehnt"
+expect_output "--port muss eine Zahl zwischen 1 und 65535 sein." "Meldung fuer Port 0"
+
+run_setup ./setup.sh --port 999999999999
+expect_rc 2 "Sehr grosser Port wird abgelehnt"
+
+run_setup ./setup.sh --timeout 0
+expect_rc 2 "Timeout 0 wird abgelehnt"
+
+run_setup ./setup.sh --port
+expect_rc 2 "Fehlender Wert wird abgelehnt"
+
+run_setup ./setup.sh --unbekannt
+expect_rc 2 "Unbekannte Option wird abgelehnt"
+
+# --- Doctor ohne Ollama: Port frei, Ollama nicht erreichbar
+FREE_PORT="$(find_free_port)"
+CLOSED_PORT="$(find_free_port)"
+while [ "${CLOSED_PORT}" = "${FREE_PORT}" ]; do
+    CLOSED_PORT=$((CLOSED_PORT + 1))
+done
+
+run_setup ./setup.sh --doctor --port "${FREE_PORT}" --ollama-url "http://127.0.0.1:${CLOSED_PORT}"
+expect_rc 1 "Doctor ohne Ollama: Exit-Code 1"
+expect_output "Port ${FREE_PORT}: frei." "Doctor meldet freien Port"
+expect_output "[FAIL] Ollama: nicht erreichbar unter http://127.0.0.1:${CLOSED_PORT}." "Doctor meldet fehlendes Ollama"
+expect_output "[WARN] Modell qwen3:8b: nicht pruefbar" "Doctor meldet nicht pruefbares Modell"
+expect_output "[WARN] Auth: nicht pruefbar" "Doctor meldet nicht pruefbare Auth"
+
+# --- Doctor mit Mock-Server
+PYTHON="$(find_python || true)"
+if [ -z "${PYTHON}" ]; then
+    echo "SKIP: Python nicht gefunden; Doctor-Tests mit Mock-Server uebersprungen."
+else
+    MOCK_PORT="$(find_free_port)"
+
+    start_mock --auth off --ready down
+    run_setup ./setup.sh --doctor --port "${MOCK_PORT}" --ollama-url "http://127.0.0.1:${MOCK_PORT}"
+    expect_rc 1 "Doctor mit Mock (Auth aus, Readiness DOWN): Exit-Code 1"
+    expect_output "Port ${MOCK_PORT}: JClaw antwortet (Health UP)." "Doctor erkennt laufendes JClaw"
+    expect_output "[OK]   Modell qwen3:8b: in Ollama vorhanden." "Doctor findet Modell"
+    expect_output "[WARN] Auth: aus (API ohne Token erreichbar)." "Doctor meldet Auth aus"
+    expect_output "[FAIL] JClaw Readiness: DOWN" "Doctor meldet Readiness DOWN"
+    expect_output "Der Container erreicht Ollama oder das Modell nicht." "Doctor nennt Readiness-Ursache"
+    stop_mock
+
+    start_mock --auth on --ready up
+    run_setup ./setup.sh --doctor --port "${MOCK_PORT}" --ollama-url "http://127.0.0.1:${MOCK_PORT}"
+    if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
+        expect_rc 0 "Doctor mit Mock (alles OK): Exit-Code 0"
+        expect_output "Ergebnis: alle Pruefungen bestanden." "Doctor meldet alle Pruefungen bestanden"
+    else
+        expect_rc 1 "Doctor mit Mock ohne Docker: Exit-Code 1"
+    fi
+    expect_output "[OK]   Auth: aktiv (ohne Token HTTP 401)." "Doctor meldet Auth aktiv"
+    expect_output "[OK]   JClaw Readiness: UP (Datenbank und Modell erreichbar)." "Doctor meldet Readiness UP"
+    stop_mock
+
+    start_mock --auth on --ready up --models llama3.1
+    run_setup ./setup.sh --doctor --port "${MOCK_PORT}" --ollama-url "http://127.0.0.1:${MOCK_PORT}" --model doesnotexist
+    expect_rc 1 "Doctor mit fehlendem Modell: Exit-Code 1"
+    expect_output "[FAIL] Modell doesnotexist: fehlt in Ollama." "Doctor meldet fehlendes Modell"
+    expect_output "ollama pull doesnotexist" "Doctor nennt ollama pull"
+    stop_mock
+fi
+
+echo
+if [ "${FAILURES}" -gt 0 ]; then
+    echo "${FAILURES} Test(s) fehlgeschlagen."
+    exit 1
+fi
+echo "Alle Tests bestanden."

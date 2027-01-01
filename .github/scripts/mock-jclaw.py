@@ -1,0 +1,77 @@
+#!/usr/bin/env python3
+"""Lokaler Mock-Server fuer die CI-Tests der Setup-Skripte.
+
+Beantwortet die Endpunkte, die der Doctor-Check abfragt:
+  GET /api/v1/gateway/health   -> 200 {"status":"UP"}
+  GET /api/v1/gateway/ready    -> 200 UP oder 503 DOWN (--ready up|down)
+  GET /api/v1/auth/tokens      -> 401 (--auth on) oder 200 (--auth off)
+  GET /api/tags                -> 200 mit den Modellen aus --models
+"""
+
+import argparse
+import json
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--port", type=int, required=True)
+    parser.add_argument("--auth", choices=["on", "off"], default="off")
+    parser.add_argument("--ready", choices=["up", "down"], default="up")
+    parser.add_argument("--models", default="qwen3:8b")
+    args = parser.parse_args()
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *unused):
+            pass
+
+        def do_GET(self):
+            path = self.path.split("?", 1)[0]
+            if path == "/api/v1/gateway/health":
+                self._send(200, {"status": "UP", "uptime": 1})
+            elif path == "/api/v1/gateway/ready":
+                if args.ready == "up":
+                    self._send(200, {
+                        "status": "UP",
+                        "commands": None,
+                        "checks": {
+                            "model": {"status": "UP", "detail": "Modell geladen"},
+                            "database": {"status": "UP", "detail": "Abfrage erfolgreich"},
+                        },
+                    })
+                else:
+                    self._send(503, {
+                        "status": "DOWN",
+                        "checks": {
+                            "model": {"status": "DOWN", "detail": "Ollama nicht erreichbar"},
+                            "database": {"status": "UP", "detail": "Abfrage erfolgreich"},
+                        },
+                    })
+            elif path == "/api/v1/auth/tokens":
+                if args.auth == "on":
+                    self._send(401, {"error": "Authentifizierung erforderlich."})
+                else:
+                    self._send(200, [])
+            elif path == "/api/tags":
+                models = [
+                    {"name": name.strip(), "model": name.strip()}
+                    for name in args.models.split(",")
+                    if name.strip()
+                ]
+                self._send(200, {"models": models})
+            else:
+                self._send(404, {"error": "not found"})
+
+        def _send(self, code, payload):
+            body = json.dumps(payload).encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    HTTPServer(("127.0.0.1", args.port), Handler).serve_forever()
+
+
+if __name__ == "__main__":
+    main()
