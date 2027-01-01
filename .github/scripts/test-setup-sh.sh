@@ -9,12 +9,17 @@ cd "${ROOT_DIR}"
 FAILURES=0
 MOCK_PID=""
 MOCK_PORT=""
+MOCK_READY_FILE=""
 
 stop_mock() {
     if [[ -n "${MOCK_PID}" ]]; then
         kill "${MOCK_PID}" 2>/dev/null || true
         wait "${MOCK_PID}" 2>/dev/null || true
         MOCK_PID=""
+    fi
+    if [[ -n "${MOCK_READY_FILE}" ]]; then
+        rm -f "${MOCK_READY_FILE}"
+        MOCK_READY_FILE=""
     fi
 }
 trap stop_mock EXIT
@@ -62,7 +67,15 @@ expect_log() {
 
 port_in_use() {
     local port="$1"
-    (exec 3<>"/dev/tcp/127.0.0.1/${port}") 2>/dev/null
+    [[ -n "${PYTHON:-}" ]] || return 1
+    "${PYTHON}" - "${port}" <<'PY'
+import socket
+import sys
+
+with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+    probe.settimeout(0.2)
+    sys.exit(0 if probe.connect_ex(("127.0.0.1", int(sys.argv[1]))) == 0 else 1)
+PY
 }
 
 find_free_port() {
@@ -90,14 +103,22 @@ find_python() {
 
 start_mock() {
     stop_mock
-    "${PYTHON}" .github/scripts/mock-jclaw.py --port "${MOCK_PORT}" "$@" >/dev/null 2>&1 &
+    local ready_file
+    ready_file="$(mktemp "${TMPDIR:-/tmp}/jclaw-mock-ready.XXXXXX")"
+    rm -f "${ready_file}"
+    MOCK_READY_FILE="${ready_file}"
+    "${PYTHON}" .github/scripts/mock-jclaw.py --port 0 --ready-file "${ready_file}" "$@" >/dev/null 2>&1 &
     MOCK_PID=$!
     local i=0
-    while [[ "${i}" -lt 100 ]]; do
-        if port_in_use "${MOCK_PORT}"; then
+    while [[ "${i}" -lt 200 ]]; do
+        if [[ -s "${ready_file}" ]]; then
+            MOCK_PORT="$(cat "${ready_file}")"
             return 0
         fi
-        sleep 0.1
+        if ! kill -0 "${MOCK_PID}" 2>/dev/null; then
+            break
+        fi
+        sleep 0.05
         i=$((i + 1))
     done
     return 1
@@ -127,10 +148,12 @@ expect_rc 2 "Fehlender Wert wird abgelehnt"
 run_setup ./setup.sh --unbekannt
 expect_rc 2 "Unbekannte Option wird abgelehnt"
 
+PYTHON="$(find_python || true)"
+
 # --- Doctor ohne Ollama: Port frei, Ollama nicht erreichbar
 FREE_PORT="$(find_free_port)"
-CLOSED_PORT="$(find_free_port)"
-while [[ "${CLOSED_PORT}" == "${FREE_PORT}" ]]; do
+CLOSED_PORT=$((FREE_PORT + 1))
+while [[ "${CLOSED_PORT}" -lt 18150 ]] && port_in_use "${CLOSED_PORT}"; do
     CLOSED_PORT=$((CLOSED_PORT + 1))
 done
 
@@ -142,12 +165,9 @@ expect_output "[WARN] Modell qwen3:8b: nicht pruefbar" "Doctor meldet nicht prue
 expect_output "[WARN] Auth: nicht pruefbar" "Doctor meldet nicht pruefbare Auth"
 
 # --- Doctor mit Mock-Server
-PYTHON="$(find_python || true)"
 if [[ -z "${PYTHON}" ]]; then
     echo "SKIP: Python nicht gefunden; Doctor-Tests mit Mock-Server uebersprungen."
 else
-    MOCK_PORT="$(find_free_port)"
-
     start_mock --auth off --ready down
     run_setup ./setup.sh --doctor --port "${MOCK_PORT}" --ollama-url "http://127.0.0.1:${MOCK_PORT}"
     expect_rc 1 "Doctor mit Mock (Auth aus, Readiness DOWN): Exit-Code 1"

@@ -17,6 +17,9 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
+        with:
+          # Volle Historie und develop-Ref fuer korrekte New-Code- und Blame-Auswertung.
+          fetch-depth: 0
 
       - name: Set up JDK 25
         uses: actions/setup-java@v5

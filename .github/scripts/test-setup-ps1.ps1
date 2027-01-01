@@ -11,6 +11,7 @@ $pwshPath = (Get-Process -Id $PID).Path
 
 $script:failures = 0
 $script:mockProc = $null
+$script:mockReadyFile = $null
 $script:python = $null
 
 function Stop-Mock {
@@ -24,6 +25,10 @@ function Stop-Mock {
             Write-Verbose "Mock-Prozess konnte nicht beendet werden; Fehler ignoriert."
         }
         $script:mockProc = $null
+    }
+    if ($null -ne $script:mockReadyFile) {
+        Remove-Item -LiteralPath $script:mockReadyFile -Force -ErrorAction SilentlyContinue
+        $script:mockReadyFile = $null
     }
 }
 
@@ -86,30 +91,30 @@ function Find-Python {
 }
 
 function Start-Mock {
-    param([int]$MockPort, [string[]]$MockArgs)
+    param([string[]]$MockArgs)
     Stop-Mock
+    $readyFile = Join-Path ([System.IO.Path]::GetTempPath()) ("jclaw-mock-ready-" + [Guid]::NewGuid().ToString("N"))
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     $psi.FileName = $script:python
     $psi.UseShellExecute = $false
-    $allArgs = @($mockScript, "--port", "$MockPort") + $MockArgs
+    $allArgs = @($mockScript, "--port", "0", "--ready-file", $readyFile) + $MockArgs
     $psi.Arguments = (($allArgs | ForEach-Object { '"' + $_ + '"' }) -join " ")
     $script:mockProc = [System.Diagnostics.Process]::Start($psi)
-    $deadline = (Get-Date).AddSeconds(5)
+    $script:mockReadyFile = $readyFile
+    $deadline = (Get-Date).AddSeconds(10)
     while ((Get-Date) -lt $deadline) {
-        $client = New-Object System.Net.Sockets.TcpClient
-        try {
-            $client.Connect("127.0.0.1", $MockPort)
-            if ($client.Connected) {
-                return
+        if (Test-Path -LiteralPath $readyFile) {
+            $portText = (Get-Content -Raw -Path $readyFile).Trim()
+            if ($portText -match '^\d+$') {
+                return [int]$portText
             }
-        } catch {
-            Write-Verbose "Verbindung zu Port $MockPort noch nicht moeglich; neuer Versuch."
-        } finally {
-            $client.Close()
         }
-        Start-Sleep -Milliseconds 100
+        if ($script:mockProc.HasExited) {
+            break
+        }
+        Start-Sleep -Milliseconds 50
     }
-    throw "Mock-Server auf Port $MockPort ist nicht erreichbar."
+    throw "Mock-Server ist nicht erreichbar."
 }
 
 # --- Syntax und Hilfe
@@ -163,9 +168,8 @@ $script:python = Find-Python
 if ($null -eq $script:python) {
     Write-Host "SKIP: Python nicht gefunden; Doctor-Tests mit Mock-Server uebersprungen."
 } else {
-    $mockPort = Get-FreePort
     try {
-        Start-Mock -MockPort $mockPort -MockArgs @("--auth", "off", "--ready", "down")
+        $mockPort = Start-Mock -MockArgs @("--auth", "off", "--ready", "down")
         $result = Invoke-Setup -Arguments @("-Doctor", "-Port", "$mockPort", "-OllamaUrl", "http://127.0.0.1:$mockPort")
         Assert-Code 1 $result "Doctor mit Mock (Auth aus, Readiness DOWN): Exit-Code 1"
         Assert-Contains "Port ${mockPort}: JClaw antwortet (Health UP)." $result "Doctor erkennt laufendes JClaw"
@@ -179,9 +183,8 @@ if ($null -eq $script:python) {
         Stop-Mock
     }
 
-    $mockPort = Get-FreePort
     try {
-        Start-Mock -MockPort $mockPort -MockArgs @("--auth", "on", "--ready", "up")
+        $mockPort = Start-Mock -MockArgs @("--auth", "on", "--ready", "up")
         $result = Invoke-Setup -Arguments @("-Doctor", "-Port", "$mockPort", "-OllamaUrl", "http://127.0.0.1:$mockPort")
         if (Test-DockerReady) {
             Assert-Code 0 $result "Doctor mit Mock (alles OK): Exit-Code 0"
@@ -195,9 +198,8 @@ if ($null -eq $script:python) {
         Stop-Mock
     }
 
-    $mockPort = Get-FreePort
     try {
-        Start-Mock -MockPort $mockPort -MockArgs @("--auth", "on", "--ready", "up", "--models", "llama3.1")
+        $mockPort = Start-Mock -MockArgs @("--auth", "on", "--ready", "up", "--models", "llama3.1")
         $result = Invoke-Setup -Arguments @("-Doctor", "-Port", "$mockPort", "-OllamaUrl", "http://127.0.0.1:$mockPort", "-Model", "doesnotexist")
         Assert-Code 1 $result "Doctor mit fehlendem Modell: Exit-Code 1"
         Assert-Contains "[FAIL] Modell doesnotexist: fehlt in Ollama." $result "Doctor meldet fehlendes Modell"

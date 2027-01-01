@@ -16,6 +16,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--port", type=int, required=True)
+    parser.add_argument("--ready-file", default=None)
     parser.add_argument("--auth", choices=["on", "off"], default="off")
     parser.add_argument("--ready", choices=["up", "down"], default="up")
     parser.add_argument("--models", default="qwen3:8b")
@@ -71,7 +72,11 @@ def main():
             self.wfile.write(body)
 
     # Lokaler Test-Mock: HTTP ist hier gewollt, nur an 127.0.0.1 gebunden.
-    HTTPServer(("127.0.0.1", args.port), Handler).serve_forever()  # NOSONAR
+    server = HTTPServer(("127.0.0.1", args.port), Handler)  # NOSONAR
+    if args.ready_file:
+        with open(args.ready_file, "w", encoding="utf-8") as ready:
+            ready.write(str(server.server_address[1]))
+    server.serve_forever()
 
 
 if __name__ == "__main__":
