@@ -13,10 +13,13 @@ import java.util.List;
  *                          (Plugin-Install-Provenance, P4-09; Standard: {@code bundled}, {@code catalog}).
  * @param allow             Pinned Plugin-Ids (Spiegel zu OpenClaw {@code plugins.allow}/{@code --force}):
  *                          explizite Operator-Freigabe, die das Laden auch aus beliebigen Quellen erlaubt.
+ * @param allowedEnvironmentVariables Zusätzlich an den Node-Sidecar freigegebene Host-Umgebungsvariablen
+ *                          (Standard: leer = nur minimale Umgebung).
  */
 @ConfigurationProperties(prefix = "jclaw.agent.plugins.runtime")
 public record PluginRuntimeProperties(boolean enabled, long callTimeoutMillis,
-                                      List<String> trustedSources, List<String> allow) {
+                                      List<String> trustedSources, List<String> allow,
+                                      List<String> allowedEnvironmentVariables) {
 
     public static final long DEFAULT_CALL_TIMEOUT_MILLIS = 15_000;
 
@@ -33,5 +36,6 @@ public record PluginRuntimeProperties(boolean enabled, long callTimeoutMillis,
         if (allow == null) {
             allow = List.of();
         }
+        allowedEnvironmentVariables = allowedEnvironmentVariables == null ? List.of() : List.copyOf(allowedEnvironmentVariables);
     }
 }

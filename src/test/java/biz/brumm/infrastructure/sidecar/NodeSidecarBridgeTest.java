@@ -1,5 +1,6 @@
 package biz.brumm.infrastructure.sidecar;
 
+import biz.brumm.infrastructure.process.MinimalEnvironment;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIf;
 import org.junit.jupiter.api.io.TempDir;
@@ -12,6 +13,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -43,6 +45,64 @@ class NodeSidecarBridgeTest {
         try (NodeSidecarBridge bridge = NodeSidecarBridge.start(objectMapper)) {
             assertThat(bridge.ping()).isTrue();
         }
+    }
+
+    @Test
+    @EnabledIf("nodeAvailable")
+    void sidecarDoesNotInheritHostEnvironment() throws IOException {
+        Map<String, String> expected = MinimalEnvironment.create();
+
+        try (NodeSidecarBridge bridge = NodeSidecarBridge.start(envReportingScript(), objectMapper)) {
+            JsonNode env = bridge.execute("sidecar.ping", null).path("env");
+
+            assertThat(env.size()).isEqualTo(expected.size());
+            for (Map.Entry<String, String> entry : expected.entrySet()) {
+                assertThat(env.path(entry.getKey()).asString()).isEqualTo(entry.getValue());
+            }
+            assertThat(env.has("HOME")).isFalse();
+            assertThat(env.has("USERPROFILE")).isFalse();
+            assertThat(env.has("APPDATA")).isFalse();
+            assertThat(env.has("GITHUB_TOKEN")).isFalse();
+            assertThat(env.has("OPENAI_API_KEY")).isFalse();
+            assertThat(env.has("AWS_SECRET_ACCESS_KEY")).isFalse();
+        }
+    }
+
+    @Test
+    @EnabledIf("nodeAvailable")
+    void sidecarPassesAllowlistedHostEnvironment() throws IOException {
+        List<String> allowlist = List.of("PATH");
+        Map<String, String> expected = MinimalEnvironment.create(allowlist);
+
+        try (NodeSidecarBridge bridge = NodeSidecarBridge.start(
+                envReportingScript(), objectMapper, 5_000, 5_000, allowlist)) {
+            JsonNode env = bridge.execute("sidecar.ping", null).path("env");
+
+            assertThat(env.size()).isEqualTo(expected.size());
+            for (Map.Entry<String, String> entry : expected.entrySet()) {
+                assertThat(env.path(entry.getKey()).asString()).isEqualTo(entry.getValue());
+            }
+            assertThat(env.path("PATH").asString()).isEqualTo(System.getenv("PATH"));
+            assertThat(env.has("HOME")).isFalse();
+            assertThat(env.has("USERPROFILE")).isFalse();
+            assertThat(env.has("GITHUB_TOKEN")).isFalse();
+        }
+    }
+
+    private static String envReportingScript() {
+        return """
+                const readline = require('readline');
+                const rl = readline.createInterface({ input: process.stdin });
+                rl.on('line', (line) => {
+                  const req = JSON.parse(line);
+                  if (req.method === 'sidecar.ping') {
+                    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: req.id, result: { pong: true, env: process.env } }) + '\\n');
+                  }
+                });
+                setImmediate(() => {
+                  process.stdout.write(JSON.stringify({ jsonrpc: '2.0', method: 'sidecar.ready', params: { name: 'env-sidecar', version: '1.0.0' } }) + '\\n');
+                });
+                """;
     }
 
     @Test

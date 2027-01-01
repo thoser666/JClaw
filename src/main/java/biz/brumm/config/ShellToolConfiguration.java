@@ -14,6 +14,6 @@ public class ShellToolConfiguration {
     @ConditionalOnProperty(prefix = "jclaw.agent.shelltool", name = "enabled", havingValue = "true")
     public ShellTool shellTool(ShellToolProperties properties) {
         return new ShellTool(Path.of(properties.effectiveWorkdir()), properties.effectiveTimeout(),
-                properties.effectiveMaxOutputChars());
+                properties.effectiveMaxOutputChars(), properties.allowedEnvironmentVariables());
     }
 }

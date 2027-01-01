@@ -1,5 +1,6 @@
 package biz.brumm.infrastructure.sidecar;
 
+import biz.brumm.infrastructure.process.MinimalEnvironment;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import tools.jackson.databind.JsonNode;
@@ -92,6 +93,7 @@ public class NodeSidecarBridge implements Closeable {
     private final int maxConcurrentRequests;
     private final long backpressureWaitMillis;
     private final int maxResponseLength;
+    private final List<String> allowedEnvironmentVariables;
     private final Semaphore requestSlot; // Backpressure: begrenzt gleichzeitige In-Flight-Requests
 
     private final AtomicBoolean closed = new AtomicBoolean();
@@ -108,7 +110,8 @@ public class NodeSidecarBridge implements Closeable {
     private volatile List<String> stderrLines = new CopyOnWriteArrayList<>();
 
     private NodeSidecarBridge(String script, ObjectMapper objectMapper, long callTimeoutMillis, long readyTimeoutMillis,
-                              int maxConcurrentRequests, long backpressureWaitMillis, int maxResponseLength) {
+                              int maxConcurrentRequests, long backpressureWaitMillis, int maxResponseLength,
+                              List<String> allowedEnvironmentVariables) {
         this.script = script;
         this.objectMapper = objectMapper;
         this.codec = new JsonRpcLineCodec(objectMapper);
@@ -117,6 +120,8 @@ public class NodeSidecarBridge implements Closeable {
         this.maxConcurrentRequests = maxConcurrentRequests;
         this.backpressureWaitMillis = backpressureWaitMillis;
         this.maxResponseLength = maxResponseLength;
+        this.allowedEnvironmentVariables = allowedEnvironmentVariables == null
+                ? List.of() : List.copyOf(allowedEnvironmentVariables);
         this.requestSlot = new Semaphore(maxConcurrentRequests, true); // fair: FIFO-Reihenfolge beim Warten
     }
 
@@ -172,9 +177,26 @@ public class NodeSidecarBridge implements Closeable {
                                           long readyTimeoutMillis, int maxConcurrentRequests, long backpressureWaitMillis,
                                           int maxResponseLength)
             throws IOException {
+        return start(script, objectMapper, callTimeoutMillis, readyTimeoutMillis, maxConcurrentRequests,
+                backpressureWaitMillis, maxResponseLength, List.of());
+    }
+
+    /** Startet mit zusaetzlich freigegebenen Host-Umgebungsvariablen (Allowlist). */
+    public static NodeSidecarBridge start(String script, ObjectMapper objectMapper, long callTimeoutMillis,
+                                          long readyTimeoutMillis, List<String> allowedEnvironmentVariables)
+            throws IOException {
+        return start(script, objectMapper, callTimeoutMillis, readyTimeoutMillis, DEFAULT_MAX_CONCURRENT_REQUESTS,
+                DEFAULT_BACKPRESSURE_WAIT_MILLIS, DEFAULT_MAX_RESPONSE_LENGTH, allowedEnvironmentVariables);
+    }
+
+    /** Startet mit Backpressure, Response-Size-Cap und Allowlist fuer Host-Umgebungsvariablen. */
+    public static NodeSidecarBridge start(String script, ObjectMapper objectMapper, long callTimeoutMillis,
+                                          long readyTimeoutMillis, int maxConcurrentRequests, long backpressureWaitMillis,
+                                          int maxResponseLength, List<String> allowedEnvironmentVariables)
+            throws IOException {
         NodeSidecarBridge bridge = new NodeSidecarBridge(
                 script, objectMapper, callTimeoutMillis, readyTimeoutMillis, maxConcurrentRequests, backpressureWaitMillis,
-                maxResponseLength);
+                maxResponseLength, allowedEnvironmentVariables);
         bridge.startProcess();
         return bridge;
     }
@@ -396,7 +418,10 @@ public class NodeSidecarBridge implements Closeable {
         try {
             scriptFile = Files.createTempFile("jclaw-sidecar-", ".js");
             Files.writeString(scriptFile, script, StandardCharsets.UTF_8);
-            process = new ProcessBuilder("node", scriptFile.toString()).start();
+            ProcessBuilder processBuilder = new ProcessBuilder("node", scriptFile.toString()); // NOSONAR - "node" wird bewusst ueber den Host-PATH aufgeloest; der Kindprozess erbt ihn nicht.
+            // Sicherheits-Baseline (Issue #67): keine geerbten Host-Umgebungsvariablen, nur Allowlist.
+            MinimalEnvironment.applyTo(processBuilder, allowedEnvironmentVariables);
+            process = processBuilder.start();
             this.process = process;
             this.scriptFile = scriptFile;
             this.stdin = new BufferedWriter(new OutputStreamWriter(process.getOutputStream(), StandardCharsets.UTF_8));

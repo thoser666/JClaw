@@ -741,7 +741,7 @@ class NodeSidecarPluginRuntimeTest {
         FileSystemPluginProvider provider = new FileSystemPluginProvider(
                 new PluginProperties(pluginsDir.toString()), objectMapper);
         return new NodeSidecarPluginRuntime(provider, objectMapper,
-                new PluginRuntimeProperties(true, 15_000, List.of("bundled", "catalog"), allow));
+                new PluginRuntimeProperties(true, 15_000, List.of("bundled", "catalog"), allow, List.of()));
     }
 
     private Path pluginDir(String name, String id, String entrySource) throws IOException {

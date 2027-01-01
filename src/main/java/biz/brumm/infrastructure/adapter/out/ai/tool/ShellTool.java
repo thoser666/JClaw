@@ -1,6 +1,7 @@
 package biz.brumm.infrastructure.adapter.out.ai.tool;
 
 import biz.brumm.domain.port.out.AgentTool;
+import biz.brumm.infrastructure.process.MinimalEnvironment;
 import org.springframework.ai.tool.annotation.Tool;
 import org.springframework.ai.tool.annotation.ToolParam;
 
@@ -30,11 +31,17 @@ public class ShellTool implements AgentTool {
     private final Path workdir;
     private final Duration timeout;
     private final int maxOutputChars;
+    private final List<String> allowedEnvironmentVariables;
 
     public ShellTool(Path workdir, Duration timeout, int maxOutputChars) {
+        this(workdir, timeout, maxOutputChars, List.of());
+    }
+
+    public ShellTool(Path workdir, Duration timeout, int maxOutputChars, List<String> allowedEnvironmentVariables) {
         this.workdir = workdir.toAbsolutePath().normalize();
         this.timeout = timeout;
         this.maxOutputChars = maxOutputChars;
+        this.allowedEnvironmentVariables = allowedEnvironmentVariables == null ? List.of() : List.copyOf(allowedEnvironmentVariables);
     }
 
     @Tool(name = "runCommand",
@@ -54,6 +61,8 @@ public class ShellTool implements AgentTool {
             ProcessBuilder processBuilder = new ProcessBuilder(shellCommand(command))
                     .directory(workdir.toFile())
                     .redirectErrorStream(true);
+            // Sicherheits-Baseline (Issue #67): keine geerbten Host-Umgebungsvariablen, nur Allowlist.
+            MinimalEnvironment.applyTo(processBuilder, allowedEnvironmentVariables);
             process = processBuilder.start();
         } catch (IOException e) {
             return "Fehler: Befehl konnte nicht gestartet werden: " + e.getMessage();

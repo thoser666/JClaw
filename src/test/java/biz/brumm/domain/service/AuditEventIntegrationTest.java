@@ -231,7 +231,7 @@ class AuditEventIntegrationTest {
         AuditService audit = mock(AuditService.class);
         ObjectMapper mapper = new ObjectMapper();
         PluginRuntimeProperties properties = new PluginRuntimeProperties(
-                true, 1_000, List.of("bundled", "catalog"), List.of());
+                true, 1_000, List.of("bundled", "catalog"), List.of(), List.of());
         NodeSidecarPluginRuntime runtime = new NodeSidecarPluginRuntime(null, mapper, properties, audit) {
             @Override
             public HookOutcome dispatch(String event, String name, Map<String, Object> ctx) {
@@ -278,7 +278,7 @@ class AuditEventIntegrationTest {
         AuditService audit = mock(AuditService.class);
         ObjectMapper mapper = new ObjectMapper();
         PluginRuntimeProperties properties = new PluginRuntimeProperties(
-                true, 1_000, List.of("bundled", "catalog"), List.of());
+                true, 1_000, List.of("bundled", "catalog"), List.of(), List.of());
         NodeSidecarPluginRuntime runtime = new NodeSidecarPluginRuntime(null, mapper, properties, audit) {
             @Override
             public HookOutcome dispatch(String event, String name, Map<String, Object> ctx) {
