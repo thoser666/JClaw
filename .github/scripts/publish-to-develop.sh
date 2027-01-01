@@ -70,11 +70,9 @@ if [[ "${all_success}" -ne 1 ]]; then
 fi
 
 echo "Alle Required Checks bestanden; pushe ${SHA} nach develop..."
-git fetch origin develop
-if ! git merge-base --is-ancestor origin/develop HEAD; then
-  echo "develop hat sich waehrend der Checks bewegt; Lauf wird beim naechsten Mal wiederholt." >&2
+if ! git push origin "HEAD:refs/heads/develop"; then
+  echo "Push nach develop abgelehnt (z. B. develop inzwischen geaendert); naechster Lauf versucht es erneut." >&2
   exit 1
 fi
-git push origin "HEAD:refs/heads/develop"
 git push origin --delete "${BRANCH}" >/dev/null 2>&1 || true
 echo "Commit ${SHA} ist auf develop angekommen."
