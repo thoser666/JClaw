@@ -119,13 +119,15 @@ http_status() {
     if command -v curl >/dev/null 2>&1; then
         curl -s -o /dev/null -w '%{http_code}' --max-time 3 "$1" 2>/dev/null || true
     else
-        wget -S -O /dev/null --timeout=3 --tries=1 "$1" 2>&1 | awk '/HTTP\//{code=$2} END{print (code ? code : "000")}'
+        wget -S -O /dev/null --timeout=3 --tries=1 "$1" 2>&1 | awk '/^[[:space:]]*HTTP\//{code=$2} END{print (code ? code : "000")}' || true
     fi
 }
 
 http_body_any() {
     if command -v curl >/dev/null 2>&1; then
         curl -s --max-time 3 "$1" 2>/dev/null || true
+    elif wget --help 2>&1 | grep -q -- '--content-on-error'; then
+        wget -qO- --timeout=3 --tries=1 --content-on-error "$1" 2>/dev/null || true
     else
         wget -qO- --timeout=3 --tries=1 "$1" 2>/dev/null || true
     fi
@@ -137,7 +139,7 @@ port_in_use() {
 
 require_http_tool() {
     if ! command -v curl >/dev/null 2>&1 && ! command -v wget >/dev/null 2>&1; then
-        fail "Fuer die Health-Pruefung wird curl oder wget benoetigt."
+        fail "Fuer HTTP-Abfragen (Health, Readiness, Ollama, Auth) wird curl oder wget benoetigt."
     fi
 }
 
