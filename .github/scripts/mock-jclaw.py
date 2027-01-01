@@ -18,7 +18,7 @@ class LocalHTTPServer(HTTPServer):
     """HTTPServer nur fuer 127.0.0.1, ohne reverse DNS beim Binden."""
 
     def server_bind(self):
-        TCPServer.server_bind(self)
+        TCPServer.server_bind(self)  # NOSONAR
         self.server_name = "127.0.0.1"
         self.server_port = self.server_address[1]
 
@@ -87,7 +87,7 @@ def main():
         # Pfad kommt nur aus dem lokalen Testskript, nicht aus Modell-Eingaben.
         with open(args.ready_file, "w", encoding="utf-8") as ready:  # NOSONAR
             ready.write(str(server.server_address[1]))
-    server.serve_forever()  # NOSONAR: lokaler HTTP-Test-Mock auf 127.0.0.1
+    server.serve_forever()  # NOSONAR
 
 
 if __name__ == "__main__":
