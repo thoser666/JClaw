@@ -1,6 +1,9 @@
 package biz.brumm.infrastructure.adapter.out.ai.tool;
 
+import biz.brumm.config.SandboxProperties;
 import biz.brumm.domain.port.out.AgentTool;
+import biz.brumm.domain.service.AuditService;
+import biz.brumm.domain.service.CredentialLeakGuard;
 import biz.brumm.infrastructure.process.MinimalEnvironment;
 import org.springframework.ai.tool.annotation.Tool;
 import org.springframework.ai.tool.annotation.ToolParam;
@@ -32,16 +35,27 @@ public class ShellTool implements AgentTool {
     private final Duration timeout;
     private final int maxOutputChars;
     private final List<String> allowedEnvironmentVariables;
+    private final SandboxProperties sandboxProperties;
+    private final ShellSandbox sandbox;
 
     public ShellTool(Path workdir, Duration timeout, int maxOutputChars) {
         this(workdir, timeout, maxOutputChars, List.of());
     }
 
     public ShellTool(Path workdir, Duration timeout, int maxOutputChars, List<String> allowedEnvironmentVariables) {
+        this(workdir, timeout, maxOutputChars, allowedEnvironmentVariables,
+                SandboxProperties.defaults(), null, null);
+    }
+
+    public ShellTool(Path workdir, Duration timeout, int maxOutputChars, List<String> allowedEnvironmentVariables,
+                     SandboxProperties sandboxProperties, AuditService auditService,
+                     CredentialLeakGuard credentialLeakGuard) {
         this.workdir = workdir.toAbsolutePath().normalize();
         this.timeout = timeout;
         this.maxOutputChars = maxOutputChars;
         this.allowedEnvironmentVariables = allowedEnvironmentVariables == null ? List.of() : List.copyOf(allowedEnvironmentVariables);
+        this.sandboxProperties = sandboxProperties == null ? SandboxProperties.defaults() : sandboxProperties;
+        this.sandbox = new ShellSandbox(this.sandboxProperties, this.workdir, auditService, credentialLeakGuard);
     }
 
     @Tool(name = "runCommand",
@@ -54,6 +68,10 @@ public class ShellTool implements AgentTool {
         if (command.length() > MAX_COMMAND_LENGTH) {
             return "Fehler: Befehl zu lang (max " + MAX_COMMAND_LENGTH + " Zeichen).";
         }
+        String sandboxError = sandbox.checkAndAudit(command);
+        if (sandboxError != null) {
+            return sandboxError;
+        }
 
         Process process;
         try {
@@ -62,7 +80,11 @@ public class ShellTool implements AgentTool {
                     .directory(workdir.toFile())
                     .redirectErrorStream(true);
             // Sicherheits-Baseline (Issue #67): keine geerbten Host-Umgebungsvariablen, nur Allowlist.
-            MinimalEnvironment.applyTo(processBuilder, allowedEnvironmentVariables);
+            // Bei aktiver Sandbox gilt ausschliesslich deren env-allowlist (leer = nur minimale Umgebung).
+            List<String> effectiveEnvironmentVariables = sandbox.isEnabled()
+                    ? sandboxProperties.shell().envAllowlist()
+                    : allowedEnvironmentVariables;
+            MinimalEnvironment.applyTo(processBuilder, effectiveEnvironmentVariables);
             process = processBuilder.start();
         } catch (IOException e) {
             return "Fehler: Befehl konnte nicht gestartet werden: " + e.getMessage();

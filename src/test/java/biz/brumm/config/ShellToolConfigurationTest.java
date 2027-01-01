@@ -44,8 +44,26 @@ class ShellToolConfigurationTest {
                 });
     }
 
+    @Test
+    void shellToolBindsSandboxProperties() {
+        contextRunner
+                .withPropertyValues("jclaw.agent.shelltool.enabled=true",
+                        "jclaw.security.sandbox.enabled=true",
+                        "jclaw.security.sandbox.shell.workdir-roots=.",
+                        "jclaw.security.sandbox.shell.allow-commands=echo",
+                        "jclaw.security.sandbox.shell.env-allowlist=PATH")
+                .run(context -> {
+                    SandboxProperties sandbox = context.getBean(SandboxProperties.class);
+                    assertThat(sandbox.enabled()).isTrue();
+                    assertThat(sandbox.shell().workdirRoots()).containsExactly(".");
+                    assertThat(sandbox.shell().allowCommands()).containsExactly("echo");
+                    assertThat(sandbox.shell().envAllowlist()).containsExactly("PATH");
+                    assertThat(context).hasSingleBean(ShellTool.class);
+                });
+    }
+
     @Configuration(proxyBeanMethods = false)
-    @EnableConfigurationProperties(ShellToolProperties.class)
+    @EnableConfigurationProperties({ShellToolProperties.class, SandboxProperties.class})
     static class EnableProperties {
     }
 }
