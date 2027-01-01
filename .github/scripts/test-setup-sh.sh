@@ -45,6 +45,15 @@ expect_output() {
     fi
 }
 
+expect_log() {
+    if grep -Fq -- "$1" "${DOCKER_LOG}"; then
+        pass "$2"
+    else
+        fail_test "$2: Docker-Aufruf enthaelt nicht '$1'"
+        cat "${DOCKER_LOG}" >&2
+    fi
+}
+
 port_in_use() {
     (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null
 }
@@ -140,6 +149,8 @@ else
     expect_output "[WARN] Auth: aus (API ohne Token erreichbar)." "Doctor meldet Auth aus"
     expect_output "[FAIL] JClaw Readiness: DOWN" "Doctor meldet Readiness DOWN"
     expect_output "Der Container erreicht Ollama oder das Modell nicht." "Doctor nennt Readiness-Ursache"
+    expect_output "http://host.docker.internal:${MOCK_PORT}" "Doctor nennt Container-Ollama-URL"
+    expect_output "OLLAMA_HOST=0.0.0.0:11434" "Doctor nennt Linux-Bindung"
     stop_mock
 
     start_mock --auth on --ready up
@@ -161,6 +172,42 @@ else
     expect_output "ollama pull doesnotexist" "Doctor nennt ollama pull"
     stop_mock
 fi
+
+# --- Setup mit Docker-Attrappe: Container-Argumente pruefen
+FAKE_DIR="${TMPDIR:-/tmp}/jclaw-fake-docker-$$"
+mkdir -p "${FAKE_DIR}"
+DOCKER_LOG="${FAKE_DIR}/docker.log"
+cat > "${FAKE_DIR}/docker" <<'FAKE'
+#!/usr/bin/env bash
+echo "$*" >> "${DOCKER_LOG}"
+case "$1" in
+    info|pull|run|rm|logs) exit 0 ;;
+    container)
+        if [ "$2" = "inspect" ] && [ "$3" = "-f" ]; then
+            echo true
+            exit 0
+        fi
+        exit 1 ;;
+    *) exit 1 ;;
+esac
+FAKE
+chmod +x "${FAKE_DIR}/docker"
+FAKE_PORT="$(find_free_port)"
+
+run_setup env DOCKER_LOG="${DOCKER_LOG}" PATH="${FAKE_DIR}:${PATH}" ./setup.sh --port "${FAKE_PORT}" --name jclaw-fake-test --volume jclaw-fake-vol --timeout 1
+expect_log "-e SPRING_AI_OLLAMA_BASE_URL=http://host.docker.internal:11434" "Setup setzt Container-Ollama-URL fuer Loopback"
+expect_log "--add-host host.docker.internal:host-gateway" "Setup setzt host-gateway fuer Loopback"
+
+: > "${DOCKER_LOG}"
+run_setup env DOCKER_LOG="${DOCKER_LOG}" PATH="${FAKE_DIR}:${PATH}" ./setup.sh --port "${FAKE_PORT}" --name jclaw-fake-test --volume jclaw-fake-vol --timeout 1 --ollama-url "http://10.1.2.3:11434"
+expect_log "-e SPRING_AI_OLLAMA_BASE_URL=http://10.1.2.3:11434" "Setup reicht andere Ollama-URL unveraendert durch"
+if grep -Fq -- "--add-host" "${DOCKER_LOG}"; then
+    fail_test "Setup setzt kein --add-host fuer andere Ollama-URL"
+    cat "${DOCKER_LOG}" >&2
+else
+    pass "Setup setzt kein --add-host fuer andere Ollama-URL"
+fi
+rm -rf "${FAKE_DIR}"
 
 echo
 if [ "${FAILURES}" -gt 0 ]; then

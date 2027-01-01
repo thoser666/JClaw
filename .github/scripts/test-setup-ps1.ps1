@@ -171,6 +171,8 @@ if ($null -eq $script:python) {
         Assert-Contains "[WARN] Auth: aus (API ohne Token erreichbar)." $result "Doctor meldet Auth aus"
         Assert-Contains "[FAIL] JClaw Readiness: DOWN" $result "Doctor meldet Readiness DOWN"
         Assert-Contains "Der Container erreicht Ollama oder das Modell nicht." $result "Doctor nennt Readiness-Ursache"
+        Assert-Contains "http://host.docker.internal:$mockPort" $result "Doctor nennt Container-Ollama-URL"
+        Assert-Contains "OLLAMA_HOST=0.0.0.0:11434" $result "Doctor nennt Linux-Bindung"
     } finally {
         Stop-Mock
     }
@@ -201,6 +203,97 @@ if ($null -eq $script:python) {
     } finally {
         Stop-Mock
     }
+}
+
+# --- Setup mit Docker-Attrappe: Container-Argumente pruefen
+function New-FakeDocker {
+    param([string]$Dir, [string]$LogPath)
+    if ($env:OS -eq "Windows_NT") {
+        $content = @"
+@echo off
+echo %* >>"$LogPath"
+if "%1"=="info" exit /b 0
+if "%1"=="pull" exit /b 0
+if "%1"=="run" exit /b 0
+if "%1"=="rm" exit /b 0
+if "%1"=="logs" exit /b 0
+if "%1"=="container" if "%2"=="inspect" if "%3"=="-f" echo true
+if "%1"=="container" if "%2"=="inspect" if "%3"=="-f" exit /b 0
+exit /b 1
+"@
+        Set-Content -Path (Join-Path $Dir "docker.cmd") -Value $content -Encoding ASCII
+    } else {
+        $content = @'
+#!/usr/bin/env bash
+echo "$*" >> "@LOG@"
+case "$1" in
+    info|pull|run|rm|logs) exit 0 ;;
+    container)
+        if [ "$2" = "inspect" ] && [ "$3" = "-f" ]; then
+            echo true
+            exit 0
+        fi
+        exit 1 ;;
+    *) exit 1 ;;
+esac
+'@
+        $file = Join-Path $Dir "docker"
+        Set-Content -Path $file -Value ($content.Replace("@LOG@", $LogPath)) -Encoding UTF8
+        & chmod +x $file
+    }
+}
+
+$fakeDir = Join-Path ([System.IO.Path]::GetTempPath()) ("jclaw-fake-docker-" + [Guid]::NewGuid().ToString("N"))
+New-Item -ItemType Directory -Path $fakeDir | Out-Null
+$dummyLog = Join-Path $fakeDir "docker.log"
+New-FakeDocker -Dir $fakeDir -LogPath $dummyLog
+$oldPath = $env:PATH
+$oldLog = $env:DOCKER_LOG
+try {
+    $env:PATH = $fakeDir + [System.IO.Path]::PathSeparator + $oldPath
+    $env:DOCKER_LOG = $dummyLog
+    $fakePort = Get-FreePort
+    $result = Invoke-Setup -Arguments @("-Port", "$fakePort", "-Name", "jclaw-fake-test", "-Volume", "jclaw-fake-vol", "-TimeoutSeconds", "1")
+    $log = if (Test-Path $dummyLog) { Get-Content -Raw -Path $dummyLog } else { "" }
+    if ($log.Contains("-e SPRING_AI_OLLAMA_BASE_URL=http://host.docker.internal:11434")) {
+        Write-Host "PASS: Setup setzt Container-Ollama-URL fuer Loopback"
+    } else {
+        Write-Host "FAIL: Setup setzt Container-Ollama-URL fuer Loopback" -ForegroundColor Red
+        Write-Host $log
+        $script:failures++
+    }
+    if ($log.Contains("--add-host host.docker.internal:host-gateway")) {
+        Write-Host "PASS: Setup setzt host-gateway fuer Loopback"
+    } else {
+        Write-Host "FAIL: Setup setzt host-gateway fuer Loopback" -ForegroundColor Red
+        Write-Host $log
+        $script:failures++
+    }
+    Set-Content -Path $dummyLog -Value "" -Encoding ASCII
+    $result = Invoke-Setup -Arguments @("-Port", "$fakePort", "-Name", "jclaw-fake-test", "-Volume", "jclaw-fake-vol", "-TimeoutSeconds", "1", "-OllamaUrl", "http://10.1.2.3:11434")
+    $log = Get-Content -Raw -Path $dummyLog
+    if ($log.Contains("-e SPRING_AI_OLLAMA_BASE_URL=http://10.1.2.3:11434")) {
+        Write-Host "PASS: Setup reicht andere Ollama-URL unveraendert durch"
+    } else {
+        Write-Host "FAIL: Setup reicht andere Ollama-URL unveraendert durch" -ForegroundColor Red
+        Write-Host $log
+        $script:failures++
+    }
+    if (-not $log.Contains("--add-host")) {
+        Write-Host "PASS: Setup setzt kein --add-host fuer andere Ollama-URL"
+    } else {
+        Write-Host "FAIL: Setup setzt kein --add-host fuer andere Ollama-URL" -ForegroundColor Red
+        Write-Host $log
+        $script:failures++
+    }
+} finally {
+    $env:PATH = $oldPath
+    if ($null -eq $oldLog) {
+        Remove-Item Env:DOCKER_LOG -ErrorAction SilentlyContinue
+    } else {
+        $env:DOCKER_LOG = $oldLog
+    }
+    Remove-Item -Recurse -Force $fakeDir -ErrorAction SilentlyContinue
 }
 
 Write-Host ""

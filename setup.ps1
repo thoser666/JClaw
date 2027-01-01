@@ -23,9 +23,12 @@ Optionen:
   -Volume NAME           Docker-Volume fuer /app/data (Standard: jclaw-data)
   -TimeoutSeconds N      Wartezeit auf den Health-Endpunkt (Standard: 90)
   -Doctor                Umgebung pruefen: Docker, Port, Ollama, Modell und Auth
-  -OllamaUrl URL         Ollama-URL fuer -Doctor (Standard: http://127.0.0.1:11434)
+  -OllamaUrl URL         Ollama-URL fuer -Doctor und Container (Standard: http://127.0.0.1:11434)
   -Model MODEL           Modellname fuer -Doctor (Standard: qwen3:8b)
   -Help                  Diese Hilfe anzeigen
+
+Hinweis: Ollama-URLs mit localhost, 127.0.0.1 oder [::1] werden fuer den Container
+als http://host.docker.internal:<Port> gesetzt (mit --add-host host.docker.internal:host-gateway).
 "@
 }
 
@@ -100,12 +103,17 @@ function Write-Hint([string]$Message) {
     Write-Host "       Hinweis: $Message"
 }
 
+# Der Container erreicht Host-Loopback nicht; dort gilt host.docker.internal.
+function Convert-ToContainerOllamaUrl([string]$Url) {
+    return ($Url -replace '^http://(localhost|127\.0\.0\.1|\[::1\])(?=[:/]|$)', 'http://host.docker.internal')
+}
+
 function Show-Doctor {
     $failures = 0
     $baseUrl = "http://127.0.0.1:$Port"
     $jclawRunning = $false
 
-    Write-Host "JClaw Doctor (Port $Port, Ollama $OllamaUrl, Modell $Model)"
+    Write-Host "JClaw Doctor (Port $Port, Ollama $OllamaUrl, Container-Ollama $containerOllamaUrl, Modell $Model)"
     Write-Host ""
 
     if (-not (Get-Command docker -ErrorAction SilentlyContinue)) {
@@ -175,7 +183,11 @@ function Show-Doctor {
             Write-Check "FAIL" "JClaw Readiness: DOWN (HTTP $readyCode; Datenbank oder Modell nicht erreichbar)."
             $readyBody = Get-HttpBodyAny "$baseUrl/api/v1/gateway/ready"
             if ($null -ne $readyBody -and $readyBody -match '"model"\s*:\s*\{[^}]*"status"\s*:\s*"DOWN"') {
-                Write-Hint "Der Container erreicht Ollama oder das Modell nicht. Standard im Container ist http://localhost:11434 (der Container selbst); Angaben unter $baseUrl/api/v1/gateway/ready."
+                Write-Hint "Der Container erreicht Ollama oder das Modell nicht. Der Container nutzt $containerOllamaUrl; der Doctor prueft den Host unter $OllamaUrl."
+                if ($containerOllamaUrl -match '^http://host\.docker\.internal([:/]|$)') {
+                    Write-Hint "Auf Linux muss Ollama aus dem Container erreichbar sein: OLLAMA_HOST=0.0.0.0:11434 setzen und Ollama neu starten. Unter Docker Desktop reicht die Standardbindung."
+                }
+                Write-Hint "Laeuft der Container noch ohne SPRING_AI_OLLAMA_BASE_URL, mit .\setup.ps1 neu starten. Angaben unter $baseUrl/api/v1/gateway/ready."
             } elseif ($null -ne $readyBody -and $readyBody -match '"database"\s*:\s*\{[^}]*"status"\s*:\s*"DOWN"') {
                 Write-Hint "Der Container erreicht die Datenbank nicht; Angaben unter $baseUrl/api/v1/gateway/ready."
             } else {
@@ -220,6 +232,8 @@ if ($Volume -notmatch '^[a-zA-Z0-9][a-zA-Z0-9_.-]*$') {
     Exit-WithError "-Volume enthaelt ungueltige Zeichen." 2
 }
 
+$containerOllamaUrl = Convert-ToContainerOllamaUrl $OllamaUrl
+
 if ($Doctor) {
     Show-Doctor
 }
@@ -251,11 +265,17 @@ if ($LASTEXITCODE -eq 0) {
     }
 }
 
-Write-Host "Starte Container $Name auf http://127.0.0.1:$Port ..."
+Write-Host "Starte Container $Name auf http://127.0.0.1:$Port (Ollama im Container: $containerOllamaUrl) ..."
 $runArgs = @(
     "run", "-d",
     "--name", $Name,
-    "--restart", "unless-stopped",
+    "--restart", "unless-stopped"
+)
+if ($containerOllamaUrl -match '^http://host\.docker\.internal([:/]|$)') {
+    $runArgs += @("--add-host", "host.docker.internal:host-gateway")
+}
+$runArgs += @(
+    "-e", "SPRING_AI_OLLAMA_BASE_URL=$containerOllamaUrl",
     "-p", "127.0.0.1:${Port}:8080",
     "-v", "${Volume}:/app/data",
     $image
@@ -296,6 +316,7 @@ if ($null -ne $health) {
     Write-Host "JClaw ist bereit: http://127.0.0.1:$Port"
     Write-Host "Health: $($health.Trim())"
     Write-Host "Container: $Name (Image: $image)"
+    Write-Host "Ollama (Container): $containerOllamaUrl"
     Write-Host "Daten-Volume: $Volume (/app/data)"
     Write-Host "Stoppen: docker stop $Name; docker rm $Name"
     exit 0
