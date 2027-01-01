@@ -151,6 +151,7 @@ Die JSON5-Datei wird beim Start automatisch geladen und überschreibt Werte aus 
 | `jclaw.agent.plugins.runtime.call-timeout-millis` | `15000` | Call-Timeout für Sidecar-Aufrufe der Plugin-Runtime |
 | `jclaw.agent.plugins.runtime.trusted-sources` | `bundled,catalog` | Install-Quellen, die ohne weitere Freigabe vertraut werden (Plugin-Install-Provenance, P4-09) |
 | `jclaw.agent.plugins.runtime.allow` | `-` (leer) | Pinned Plugin-Ids, die auch aus beliebigen Quellen geladen werden dürfen (Spiegel zu OpenClaw `plugins.allow` / `--force`) |
+| `jclaw.agent.plugins.runtime.allowed-environment-variables` | `-` (leer) | Zusätzlich an den Node-Sidecar freigegebene Host-Umgebungsvariablen (kommagetrennt; z. B. `PATH` für den Host-PATH). Leer = nur minimale Umgebung |
 | `jclaw.agent.skills.dir` | `./skills` | Verzeichnis mit Skill-Ordnern (`SKILL.md`) |
 | `jclaw.agent.skills.enabled` | `-` (leer) | Namen der zu ladenden Skills (leer = keine Skills aktiv) |
 | `jclaw.agent.skills.workshop.approvalPolicy` | `pending` | Freigabepolitik für agent-initiierte Workshop-Aktionen (`pending` oder `auto`; Spiegel zu OpenClaw `skills.workshop.approvalPolicy`) |
@@ -163,6 +164,7 @@ Die JSON5-Datei wird beim Start automatisch geladen und überschreibt Werte aus 
 | `jclaw.agent.shelltool.workdir` | aktuelles Verzeichnis | Arbeitsverzeichnis, in dem Befehle ausgeführt werden |
 | `jclaw.agent.shelltool.timeout-seconds` | `30` | Maximale Laufzeit eines Befehls |
 | `jclaw.agent.shelltool.max-output-chars` | `10000` | Maximale Zeichenanzahl der zurückgegebenen Ausgabe |
+| `jclaw.agent.shelltool.allowed-environment-variables` | `-` (leer) | Zusätzlich an Shell-Befehle freigegebene Host-Umgebungsvariablen (kommagetrennt; z. B. `PATH` für den Host-PATH). Leer = nur minimale Umgebung |
 | `jclaw.mcp.enabled` | `false` | Schaltet die MCP-Integration frei (nur `true` verbindet Server, Deny-by-Default) |
 | `jclaw.mcp.request-timeout` | `60s` | Timeout für Anfragen an MCP-Server |
 | `jclaw.mcp.servers.<name>.url` | `-` | Basis-URL eines HTTP-MCP-Servers (Endpunkt `/mcp` wird angehängt) |
@@ -358,7 +360,7 @@ module.exports = definePluginEntry({
 });
 ```
 
-Tools, Commands und Hooks werden zur Laufzeit registriert (`plugin.load`/`plugin.unload`); `before_tool_call`/`after_tool_call`-Hooks laufen beim Tool-Aufruf (Blocking via Fehlercode `-32005`). Der Java-Kern erreicht den gesamten Hook-Katalog außerdem als **Registrierungs-API** über `plugin.callHook` (P4-01-Folgearbeit): `PluginHookDispatcher` als Domain-Port (`dispatch(event, name, ctx)` → `HookOutcome` mit `blocked`/`message`) ist in den Channel-, Session-, Agent- (blockbar → `AgentResponse.blocked`), Cron- und Skill-Fluss sowie den Ollama-Adapter verdrahtet; ohne aktivierte Laufzeit greift eine No-op-Bean, die immer durchläuft. Bundles ohne Entry-Point bleiben Control-Plane-only. Im Bundle-Modus werden auch echte ESM-Bundles geladen (`.mjs`/`.mts` oder package.json `"type":"module"`): deterministischer ESM→CommonJS-Transform mit den SDK-Subpath-Imports `openclaw/plugin-sdk(,/plugin-entry)`/`openclaw-plugin(,/channel)` als Laufzeit-Boundary (Spiegel-Test 952-961). Voraussetzung: Node.js auf dem Zielsystem (für TypeScript-Entries ≥ 22.6). Der Node-Sidecar startet mit derselben minimalen Umgebung ohne geerbte Host-Variablen (Sicherheits-Baseline, Issue #67). Details und Protokoll: [docs/bridge-protocol.md](docs/bridge-protocol.md) §8.
+Tools, Commands und Hooks werden zur Laufzeit registriert (`plugin.load`/`plugin.unload`); `before_tool_call`/`after_tool_call`-Hooks laufen beim Tool-Aufruf (Blocking via Fehlercode `-32005`). Der Java-Kern erreicht den gesamten Hook-Katalog außerdem als **Registrierungs-API** über `plugin.callHook` (P4-01-Folgearbeit): `PluginHookDispatcher` als Domain-Port (`dispatch(event, name, ctx)` → `HookOutcome` mit `blocked`/`message`) ist in den Channel-, Session-, Agent- (blockbar → `AgentResponse.blocked`), Cron- und Skill-Fluss sowie den Ollama-Adapter verdrahtet; ohne aktivierte Laufzeit greift eine No-op-Bean, die immer durchläuft. Bundles ohne Entry-Point bleiben Control-Plane-only. Im Bundle-Modus werden auch echte ESM-Bundles geladen (`.mjs`/`.mts` oder package.json `"type":"module"`): deterministischer ESM→CommonJS-Transform mit den SDK-Subpath-Imports `openclaw/plugin-sdk(,/plugin-entry)`/`openclaw-plugin(,/channel)` als Laufzeit-Boundary (Spiegel-Test 952-961). Voraussetzung: Node.js auf dem Zielsystem (für TypeScript-Entries ≥ 22.6). Der Node-Sidecar startet mit derselben minimalen Umgebung ohne geerbte Host-Variablen (Sicherheits-Baseline, Issue #67); über `jclaw.agent.plugins.runtime.allowed-environment-variables` lassen sich einzelne Host-Variablen (z. B. `PATH`) gezielt freigeben. Details und Protokoll: [docs/bridge-protocol.md](docs/bridge-protocol.md) §8.
 
 ## Datei-Werkzeuge
 
@@ -405,7 +407,7 @@ Sobald `jclaw.agent.shelltool.enabled=true` gesetzt ist, erhält der Agent das W
 * Befehle laufen im konfigurierten `workdir` (Standard: aktuelles Verzeichnis).
 * Ein Befehl wird nach `jclaw.agent.shelltool.timeout-seconds` Sekunden abgebrochen (inkl. Kindprozessen).
 * Die Ausgabe wird auf `jclaw.agent.shelltool.max-output-chars` Zeichen gekürzt; auch Exit-Codes werden gemeldet.
-* Der Prozess startet mit einer minimalen Umgebung ohne geerbte Host-Variablen: gesetzt sind nur `PATH` und `TMPDIR` (unter Windows `SystemRoot`, `SystemDrive`, `COMSPEC`, `PATH`, `PATHEXT`, `TEMP`, `TMP`). Tokens, API-Keys oder Profilpfade aus der Host-Umgebung sind im Befehl nicht sichtbar (Sicherheits-Baseline, Issue #67).
+* Der Prozess startet mit einer minimalen Umgebung ohne geerbte Host-Variablen: gesetzt sind nur `PATH` und `TMPDIR` (unter Windows `SystemRoot`, `SystemDrive`, `COMSPEC`, `PATH`, `PATHEXT`, `TEMP`, `TMP`). Tokens, API-Keys oder Profilpfade aus der Host-Umgebung sind im Befehl nicht sichtbar (Sicherheits-Baseline, Issue #67). Über `jclaw.agent.shelltool.allowed-environment-variables` lassen sich einzelne Host-Variablen gezielt freigeben (z. B. `PATH`, um eigene Tool-Pfade wieder zu nutzen); nur bewusst gewählte Variablen eintragen, keine Tokens oder API-Keys.
 
 **Sicherheitshinweis:** Shell-Ausführung ist mächtig und riskant. Standardmäßig ist das Werkzeug deaktiviert — aktivieren Sie es nur in kontrollierten Umgebungen.
 

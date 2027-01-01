@@ -81,6 +81,7 @@ public class NodeSidecarPluginRuntime implements Closeable, PluginHookDispatcher
     private final PluginInstallProvenanceGuard provenanceGuard;
     private final ObjectMapper objectMapper;
     private final long callTimeoutMillis;
+    private final List<String> allowedEnvironmentVariables;
     private final AuditService auditService;
 
     private final Set<String> loadedIds = ConcurrentHashMap.newKeySet();
@@ -99,6 +100,7 @@ public class NodeSidecarPluginRuntime implements Closeable, PluginHookDispatcher
         this.provenanceGuard = new PluginInstallProvenanceGuard(objectMapper, properties);
         this.objectMapper = objectMapper;
         this.callTimeoutMillis = properties.callTimeoutMillis();
+        this.allowedEnvironmentVariables = properties.allowedEnvironmentVariables();
         this.auditService = auditService;
     }
 
@@ -326,7 +328,7 @@ public class NodeSidecarPluginRuntime implements Closeable, PluginHookDispatcher
                 if (current == null) {
                     current = NodeSidecarBridge.start(
                             NodeSidecarBridge.pluginScript(), objectMapper,
-                            callTimeoutMillis, NodeSidecarBridge.DEFAULT_READY_TIMEOUT_MILLIS);
+                            callTimeoutMillis, NodeSidecarBridge.DEFAULT_READY_TIMEOUT_MILLIS, allowedEnvironmentVariables);
                     bridge = current;
                 }
             }

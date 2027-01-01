@@ -1,6 +1,7 @@
 package biz.brumm.infrastructure.process;
 
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 
@@ -11,8 +12,9 @@ import java.util.Map;
  * Kindprozesse erhalten nur systemnotwendige Variablen (Pfad, Temp-Verzeichnis, unter
  * Windows zusaetzlich {@code SystemRoot}, {@code SystemDrive}, {@code COMSPEC} und
  * {@code PATHEXT}). Host-Variablen wie Tokens, API-Keys, Proxy-Zugangsdaten oder
- * Profilpfade werden nicht weitergegeben. Eine konfigurierbare Allowlist und die
- * vollstaendige Sandbox folgen spaeter.
+ * Profilpfade werden nicht weitergegeben. Ueber eine Allowlist lassen sich einzelne
+ * Host-Variablen (z. B. {@code PATH} oder Tool-Pfade) bewusst freigeben; die
+ * vollstaendige Sandbox folgt spaeter.
  */
 public final class MinimalEnvironment {
 
@@ -28,7 +30,13 @@ public final class MinimalEnvironment {
 
     /** Erzeugt die minimale Umgebung aus den Host-Variablen des laufenden Prozesses. */
     public static Map<String, String> create() {
-        return create(System.getenv(), System.getProperty("os.name", ""), System.getProperty("java.io.tmpdir", ""));
+        return create(List.of());
+    }
+
+    /** Erzeugt die minimale Umgebung und uebernimmt die in {@code allowedVariables} genannten Host-Variablen. */
+    public static Map<String, String> create(List<String> allowedVariables) {
+        return create(System.getenv(), System.getProperty("os.name", ""), System.getProperty("java.io.tmpdir", ""),
+                allowedVariables);
     }
 
     /**
@@ -36,9 +44,21 @@ public final class MinimalEnvironment {
      * Secrets und sonstige Host-Variablen bleiben aussen vor.
      */
     public static Map<String, String> create(Map<String, String> hostEnv, String osName, String tempDir) {
+        return create(hostEnv, osName, tempDir, List.of());
+    }
+
+    /**
+     * Testbare Variante mit Allowlist: Zusaetzlich zu den Basisvariablen werden die in
+     * {@code allowedVariables} genannten Host-Variablen uebernommen. Steht eine Basisvariable
+     * (z. B. {@code PATH}) auf der Allowlist, gewinnt der Host-Wert. Unter Windows wird der
+     * Name ohne Ruecksicht auf Gross-/Kleinschreibung verglichen.
+     */
+    public static Map<String, String> create(Map<String, String> hostEnv, String osName, String tempDir,
+                                             List<String> allowedVariables) {
         Map<String, String> host = hostEnv == null ? Map.of() : hostEnv;
+        boolean windows = isWindows(osName);
         Map<String, String> env = new LinkedHashMap<>();
-        if (isWindows(osName)) {
+        if (windows) {
             String systemRoot = host.getOrDefault("SystemRoot", WINDOWS_SYSTEM_ROOT_DEFAULT);
             if (systemRoot.isBlank()) {
                 systemRoot = WINDOWS_SYSTEM_ROOT_DEFAULT;
@@ -53,14 +73,50 @@ public final class MinimalEnvironment {
             env.put("PATH", UNIX_PATH);
             putTempDir(env, "TMPDIR", "TMPDIR", tempDir);
         }
+        copyAllowedVariables(env, host, allowedVariables, windows);
         return Map.copyOf(env);
     }
 
     /** Ersetzt die geerbte Umgebung des Prozesses durch die minimale Umgebung. */
     public static void applyTo(ProcessBuilder processBuilder) {
+        applyTo(processBuilder, List.of());
+    }
+
+    /** Ersetzt die geerbte Umgebung durch die minimale Umgebung plus freigegebene Host-Variablen. */
+    public static void applyTo(ProcessBuilder processBuilder, List<String> allowedVariables) {
         Map<String, String> env = processBuilder.environment();
         env.clear();
-        env.putAll(create());
+        env.putAll(create(allowedVariables));
+    }
+
+    private static void copyAllowedVariables(Map<String, String> env, Map<String, String> host,
+                                             List<String> allowedVariables, boolean windows) {
+        if (allowedVariables == null) {
+            return;
+        }
+        for (String allowed : allowedVariables) {
+            if (allowed == null || allowed.isBlank()) {
+                continue;
+            }
+            String hostKey = findKey(host, allowed.trim(), windows);
+            if (hostKey == null || host.get(hostKey) == null) {
+                continue;
+            }
+            String existingKey = findKey(env, hostKey, windows);
+            env.put(existingKey != null ? existingKey : hostKey, host.get(hostKey));
+        }
+    }
+
+    private static String findKey(Map<String, String> map, String name, boolean windows) {
+        if (!windows) {
+            return map.containsKey(name) ? name : null;
+        }
+        for (String key : map.keySet()) {
+            if (key != null && key.equalsIgnoreCase(name)) {
+                return key;
+            }
+        }
+        return null;
     }
 
     private static boolean isWindows(String osName) {

@@ -7,6 +7,7 @@ import biz.brumm.config.McpConsentProperties;
 import biz.brumm.config.PluginRuntimeProperties;
 import biz.brumm.config.PromptInjectionProperties;
 import biz.brumm.config.RateLimitProperties;
+import biz.brumm.config.ShellToolProperties;
 import biz.brumm.config.TaintTrackingProperties;
 import biz.brumm.config.ToolPolicyProperties;
 import biz.brumm.config.WebhookVerificationProperties;
@@ -58,6 +59,8 @@ class GuardrailConformityTest {
     private WebhookVerificationProperties webhookVerification;
     @Autowired
     private McpConsentProperties mcpConsent;
+    @Autowired
+    private ShellToolProperties shellTool;
 
     @Test
     void guardBeansAreWired() {
@@ -167,6 +170,12 @@ class GuardrailConformityTest {
                 .isFalse();
         assertThat(pluginRuntime.allow())
                 .describedAs("Keine Plugin-Operation-Freigaben ohne explizite Konfiguration.")
+                .isEmpty();
+        assertThat(pluginRuntime.allowedEnvironmentVariables())
+                .describedAs("Node-Sidecar erbt ohne explizite Allowlist keine Host-Variablen.")
+                .isEmpty();
+        assertThat(shellTool.allowedEnvironmentVariables())
+                .describedAs("Shell-Werkzeug erbt ohne explizite Allowlist keine Host-Variablen.")
                 .isEmpty();
         assertThat(toolPolicy.allow())
                 .describedAs("Tool-Allowliste muss ohne Voreinträge ausgeliefert werden.")

@@ -32,6 +32,18 @@ class ShellToolConfigurationTest {
                 .run(context -> assertThat(context).doesNotHaveBean(ShellTool.class));
     }
 
+    @Test
+    void shellToolBindsAllowedEnvironmentVariables() {
+        contextRunner
+                .withPropertyValues("jclaw.agent.shelltool.enabled=true",
+                        "jclaw.agent.shelltool.allowed-environment-variables=PATH,MY_TOOL_HOME")
+                .run(context -> {
+                    assertThat(context.getBean(ShellToolProperties.class).allowedEnvironmentVariables())
+                            .containsExactly("PATH", "MY_TOOL_HOME");
+                    assertThat(context).hasSingleBean(ShellTool.class);
+                });
+    }
+
     @Configuration(proxyBeanMethods = false)
     @EnableConfigurationProperties(ShellToolProperties.class)
     static class EnableProperties {

@@ -9,6 +9,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.List;
 import java.util.Locale;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -90,6 +91,23 @@ class ShellToolTest {
                     .doesNotContain("USER=")
                     .doesNotContain("SSH_AUTH_SOCK=");
         }
+    }
+
+    @Test
+    void runCommandPassesAllowlistedHostEnvironment() {
+        ShellTool allowlisted = new ShellTool(tempDir, Duration.ofSeconds(30), 10_000, List.of("PATH"));
+
+        String output = allowlisted.runCommand(isWindows() ? "set" : "env");
+        String pathValue = output.lines()
+                .filter(line -> line.regionMatches(true, 0, "PATH=", 0, 5))
+                .map(line -> line.substring(5))
+                .findFirst()
+                .orElse("");
+
+        assertThat(pathValue).isEqualTo(System.getenv("PATH"));
+        assertThat(output)
+                .doesNotContain("GITHUB_TOKEN=")
+                .doesNotContain("OPENAI_API_KEY=");
     }
 
     @Test

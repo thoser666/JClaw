@@ -118,7 +118,7 @@ class PluginInstallProvenanceGuardTest {
 
     private PluginInstallProvenanceGuard guard(List<String> trustedSources, List<String> allow) {
         return new PluginInstallProvenanceGuard(objectMapper,
-                new PluginRuntimeProperties(true, 15_000, trustedSources, allow));
+                new PluginRuntimeProperties(true, 15_000, trustedSources, allow, List.of()));
     }
 
     private Plugin pluginWithRecord(String id, String recordJson) throws IOException {

@@ -3,6 +3,7 @@ package biz.brumm.infrastructure.process;
 import org.junit.jupiter.api.Test;
 
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -77,6 +78,57 @@ class MinimalEnvironmentTest {
     }
 
     @Test
+    void allowlistCopiesListedHostVariablesAndOverridesBasePath() {
+        Map<String, String> host = new HashMap<>();
+        host.put("PATH", "/home/secret-user/bin:/opt/custom");
+        host.put("MY_TOOL_HOME", "/opt/my-tool");
+        host.put("HOME", "/home/secret-user");
+        host.put("GITHUB_TOKEN", "ghp-secret");
+
+        Map<String, String> env = MinimalEnvironment.create(host, "Linux", "/tmp/jclaw",
+                List.of("PATH", "MY_TOOL_HOME", "MISSING", " "));
+
+        assertThat(env)
+                .containsEntry("PATH", "/home/secret-user/bin:/opt/custom")
+                .containsEntry("MY_TOOL_HOME", "/opt/my-tool")
+                .containsEntry("TMPDIR", "/tmp/jclaw")
+                .doesNotContainKeys("MISSING", "HOME", "GITHUB_TOKEN")
+                .hasSize(3);
+    }
+
+    @Test
+    void nullAllowlistAndNullHostValueAreIgnored() {
+        Map<String, String> host = new HashMap<>();
+        host.put("PATH", "/custom/bin");
+        host.put("NULL_VAR", null);
+
+        Map<String, String> minimal = MinimalEnvironment.create(host, "Linux", "/tmp/jclaw", null);
+        Map<String, String> withNullValue = MinimalEnvironment.create(host, "Linux", "/tmp/jclaw", List.of("NULL_VAR"));
+
+        assertThat(minimal)
+                .containsOnlyKeys("PATH", "TMPDIR")
+                .containsEntry("PATH", MinimalEnvironment.UNIX_PATH);
+        assertThat(withNullValue).doesNotContainKey("NULL_VAR");
+    }
+
+    @Test
+    void windowsAllowlistMatchesNamesCaseInsensitively() {
+        Map<String, String> host = new HashMap<>();
+        host.put("Path", "C:\\Tools;C:\\Secret");
+        host.put("My_Tool", "C:\\MyTool");
+        host.put("USERPROFILE", "C:\\Users\\secret");
+
+        Map<String, String> env = MinimalEnvironment.create(host, "Windows 11", "C:\\Temp\\jclaw",
+                List.of("PATH", "my_tool"));
+
+        assertThat(env)
+                .containsEntry("PATH", "C:\\Tools;C:\\Secret")
+                .containsEntry("My_Tool", "C:\\MyTool")
+                .doesNotContainKeys("Path", "USERPROFILE")
+                .hasSize(8);
+    }
+
+    @Test
     void applyToReplacesInheritedProcessBuilderEnvironment() {
         ProcessBuilder processBuilder = new ProcessBuilder("echo");
         processBuilder.environment().put("JCLAW_HOST_SECRET", "leak");
@@ -86,5 +138,17 @@ class MinimalEnvironmentTest {
         assertThat(processBuilder.environment())
                 .doesNotContainKey("JCLAW_HOST_SECRET")
                 .isEqualTo(MinimalEnvironment.create());
+    }
+
+    @Test
+    void applyToWithAllowlistCopiesAllowedHostVariableOnly() {
+        ProcessBuilder processBuilder = new ProcessBuilder("echo");
+        processBuilder.environment().put("JCLAW_HOST_SECRET", "leak");
+
+        MinimalEnvironment.applyTo(processBuilder, List.of("PATH", "JCLAW_HOST_SECRET"));
+
+        assertThat(processBuilder.environment())
+                .containsEntry("PATH", System.getenv("PATH"))
+                .doesNotContainKey("JCLAW_HOST_SECRET");
     }
 }
