@@ -1,5 +1,6 @@
 package biz.brumm.domain.service;
 
+import biz.brumm.config.RemoteControlProperties;
 import biz.brumm.domain.model.BrowserCommand;
 import biz.brumm.domain.model.BrowserRelay;
 import biz.brumm.domain.port.out.BrowserCommandJournal;
@@ -9,8 +10,11 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
+import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -36,6 +40,8 @@ public class BrowserRelayService {
 
     private final BrowserRelayPort relayPort;
     private final BrowserCommandJournal journal;
+    private final Clock clock;
+    private final Duration leaseTimeout;
 
     private final Map<String, BrowserRelay> relays = new ConcurrentHashMap<>();
     private final Map<String, List<BrowserCommand>> commandQueues = new ConcurrentHashMap<>();
@@ -46,11 +52,25 @@ public class BrowserRelayService {
         this(relayPort, null);
     }
 
-    @Autowired
     public BrowserRelayService(BrowserRelayPort relayPort, BrowserCommandJournal journal) {
+        this(relayPort, journal, Clock.systemUTC(), RemoteControlProperties.DEFAULT_COMMAND_LEASE_TIMEOUT);
+    }
+
+    public BrowserRelayService(BrowserRelayPort relayPort, BrowserCommandJournal journal,
+                               Clock clock, Duration leaseTimeout) {
         this.relayPort = relayPort;
         this.journal = journal;
+        this.clock = clock == null ? Clock.systemUTC() : clock;
+        this.leaseTimeout = leaseTimeout == null || leaseTimeout.isZero() || leaseTimeout.isNegative()
+                ? RemoteControlProperties.DEFAULT_COMMAND_LEASE_TIMEOUT : leaseTimeout;
         restoreState();
+    }
+
+    @Autowired
+    public BrowserRelayService(BrowserRelayPort relayPort, BrowserCommandJournal journal,
+                               RemoteControlProperties properties, Clock clock) {
+        this(relayPort, journal, clock,
+                properties == null ? null : properties.commandLeaseTimeout());
     }
 
     /**
@@ -69,6 +89,7 @@ public class BrowserRelayService {
                 commandQueues.computeIfAbsent(command.relayId(), k -> new ArrayList<>()).add(command);
             }
         }
+        requeueExpired();
         // Zaehler an die tatsaechlich wartenden Befehle angleichen.
         for (BrowserRelay relay : new ArrayList<>(relays.values())) {
             int pending = commandQueues.getOrDefault(relay.id(), List.of()).size();
@@ -190,20 +211,25 @@ public class BrowserRelayService {
      * ihn aus der Warteschlange. Wird vom Relay per Polling/WebSocket abgerufen.
      */
     public BrowserCommand popCommand(String relayId) {
+        requeueExpired();
         List<BrowserCommand> queue = commandQueues.get(relayId);
         if (queue == null || queue.isEmpty()) {
             return null;
         }
         BrowserCommand command = queue.remove(0);
-        BrowserCommand sent = command.withStatus(BrowserCommand.Status.SENT);
+        BrowserCommand sent = command.withSent(clock.instant().plus(leaseTimeout));
         commandsById.put(sent.id(), sent);
         commandQueues.put(relayId, queue);
         BrowserRelay updatedRelay = relayWithDecremented(relayId);
-        relays.put(relayId, updatedRelay);
+        if (updatedRelay != null) {
+            relays.put(relayId, updatedRelay);
+        }
         relayPort.enqueueCommand(sent);
         if (journal != null) {
-            journal.markSent(sent.id());
-            journal.saveRelay(updatedRelay);
+            journal.markSent(sent.id(), sent.leaseExpiresAt());
+            if (updatedRelay != null) {
+                journal.saveRelay(updatedRelay);
+            }
         }
         log.debug("Befehl poped für Relay {}: {}", relayId, command.id());
         return sent;
@@ -223,13 +249,27 @@ public class BrowserRelayService {
         }
         BrowserCommand updated = known.withStatus(status).withResult(result);
         commandsById.put(commandId, updated);
-        // Liegt der Befehl noch in der Warteschlange (nicht abgeholt), dort ebenfalls aktualisieren.
+        // Liegt der Befehl noch in der Warteschlange (nicht abgeholt oder erneut eingereiht),
+        // entfernen terminale Ergebnisse ihn aus der Queue.
         List<BrowserCommand> queue = commandQueues.get(known.relayId());
         if (queue != null) {
-            for (int i = 0; i < queue.size(); i++) {
-                if (queue.get(i).id().equals(commandId)) {
-                    queue.set(i, updated);
-                    break;
+            if (updated.status() == BrowserCommand.Status.COMPLETED
+                    || updated.status() == BrowserCommand.Status.FAILED) {
+                if (queue.removeIf(c -> c.id().equals(commandId))) {
+                    BrowserRelay updatedRelay = relayWithDecremented(known.relayId());
+                    if (updatedRelay != null) {
+                        relayPort.registerRelay(updatedRelay);
+                        if (journal != null) {
+                            journal.saveRelay(updatedRelay);
+                        }
+                    }
+                }
+            } else {
+                for (int i = 0; i < queue.size(); i++) {
+                    if (queue.get(i).id().equals(commandId)) {
+                        queue.set(i, updated);
+                        break;
+                    }
                 }
             }
         }
@@ -278,6 +318,33 @@ public class BrowserRelayService {
     }
 
     /* ---------- Hilfen ---------- */
+
+    private void requeueExpired() {
+        Instant now = clock.instant();
+        List<BrowserCommand> expired = commandsById.values().stream()
+                .filter(c -> c.status() == BrowserCommand.Status.SENT)
+                .filter(c -> c.leaseExpiresAt() == null || !c.leaseExpiresAt().isAfter(now))
+                .sorted(Comparator.comparing(BrowserCommand::createdAt).reversed())
+                .toList();
+        for (BrowserCommand command : expired) {
+            BrowserCommand requeued = command.withRequeued();
+            commandsById.put(requeued.id(), requeued);
+            commandQueues.computeIfAbsent(requeued.relayId(), k -> new ArrayList<>()).add(0, requeued);
+            if (journal != null) {
+                journal.requeue(requeued.id());
+            }
+            BrowserRelay relay = relays.get(requeued.relayId());
+            if (relay != null) {
+                BrowserRelay updatedRelay = relay.withCommandAdded();
+                relays.put(relay.id(), updatedRelay);
+                relayPort.registerRelay(updatedRelay);
+                if (journal != null) {
+                    journal.saveRelay(updatedRelay);
+                }
+            }
+            log.warn("Browser-Befehl {}: Lease abgelaufen; erneut eingereiht.", command.id());
+        }
+    }
 
     private BrowserRelay relayWithDecremented(String relayId) {
         BrowserRelay relay = relays.get(relayId);

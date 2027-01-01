@@ -16,12 +16,14 @@ import java.time.Instant;
  * @param status      Befehls-Status (PENDING, SENT, COMPLETED, FAILED)
  * @param result      Ergebnis der Aktion (optional)
  * @param createdAt   Erstellungszeitpunkt
+ * @param leaseExpiresAt Ablaufzeitpunkt der SENT-Lease (optional)
  */
 public record ComputerUseCommand(String id, String sessionId,
                                   String action, Integer x, Integer y,
                                   String text, Integer scrollX, Integer scrollY,
                                   ComputerUseCommand.Status status,
-                                  String result, Instant createdAt) {
+                                  String result, Instant createdAt,
+                                  Instant leaseExpiresAt) {
 
     public enum Status {
         PENDING, SENT, COMPLETED, FAILED
@@ -36,12 +38,18 @@ public record ComputerUseCommand(String id, String sessionId,
         if (result == null) result = "";
     }
 
+    public ComputerUseCommand(String id, String sessionId, String action, Integer x, Integer y,
+                              String text, Integer scrollX, Integer scrollY,
+                              ComputerUseCommand.Status status, String result, Instant createdAt) {
+        this(id, sessionId, action, x, y, text, scrollX, scrollY, status, result, createdAt, null);
+    }
+
     /**
      * Liefert eine Kopie mit neuem Status.
      */
     public ComputerUseCommand withStatus(Status newStatus) {
         return new ComputerUseCommand(id, sessionId, action, x, y, text, scrollX, scrollY,
-                newStatus, result, createdAt);
+                newStatus, result, createdAt, null);
     }
 
     /**
@@ -49,6 +57,22 @@ public record ComputerUseCommand(String id, String sessionId,
      */
     public ComputerUseCommand withResult(String result) {
         return new ComputerUseCommand(id, sessionId, action, x, y, text, scrollX, scrollY,
-                status, result == null ? "" : result, createdAt);
+                status, result == null ? "" : result, createdAt, null);
+    }
+
+    /**
+     * Markiert den Befehl als abgeholt und setzt die Lease.
+     */
+    public ComputerUseCommand withSent(Instant expiresAt) {
+        return new ComputerUseCommand(id, sessionId, action, x, y, text, scrollX, scrollY,
+                Status.SENT, "", createdAt, expiresAt);
+    }
+
+    /**
+     * Setzt den Befehl fuer einen erneuten Versuch zurueck in die Warteschlange.
+     */
+    public ComputerUseCommand withRequeued() {
+        return new ComputerUseCommand(id, sessionId, action, x, y, text, scrollX, scrollY,
+                Status.PENDING, "", createdAt, null);
     }
 }

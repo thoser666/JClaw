@@ -3,6 +3,7 @@ package biz.brumm.domain.port.out;
 import biz.brumm.domain.model.ComputerUseCommand;
 import biz.brumm.domain.model.ComputerUseSession;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 
@@ -17,7 +18,9 @@ public interface ComputerUseJournal {
 
     ComputerUseCommand enqueue(ComputerUseCommand command);
 
-    ComputerUseCommand markSent(String commandId);
+    ComputerUseCommand markSent(String commandId, Instant leaseExpiresAt);
+
+    ComputerUseCommand requeue(String commandId);
 
     ComputerUseCommand updateResult(String commandId, ComputerUseCommand.Status status, String result);
 

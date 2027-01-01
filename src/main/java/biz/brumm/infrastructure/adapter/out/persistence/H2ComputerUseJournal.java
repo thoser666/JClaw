@@ -24,7 +24,8 @@ public class H2ComputerUseJournal implements ComputerUseJournal {
     private static final String SELECT_SESSION =
             "id, context_id, state, current_actor, screen_width, screen_height, created_at, ended_at";
     private static final String SELECT_COMMAND =
-            "id, session_id, action, x, y, text, scroll_x, scroll_y, status, result, created_at";
+            "id, session_id, action, x, y, text, scroll_x, scroll_y, status, result, created_at, " +
+                    "lease_expires_at";
 
     private final JdbcTemplate jdbc;
 
@@ -61,23 +62,34 @@ public class H2ComputerUseJournal implements ComputerUseJournal {
     public ComputerUseCommand enqueue(ComputerUseCommand command) {
         jdbc.update(
                 "INSERT INTO computer_use_command (id, session_id, action, x, y, text, scroll_x, scroll_y, " +
-                        "status, result, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        "status, result, created_at, lease_expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 command.id(), command.sessionId(), command.action(), command.x(), command.y(),
                 command.text(), command.scrollX(), command.scrollY(),
-                command.status().name(), command.result(), toTimestamp(command.createdAt()));
+                command.status().name(), command.result(), toTimestamp(command.createdAt()),
+                toTimestamp(command.leaseExpiresAt()));
         return command;
     }
 
     @Override
-    public ComputerUseCommand markSent(String commandId) {
-        jdbc.update("UPDATE computer_use_command SET status = 'SENT' WHERE id = ?", commandId);
+    public ComputerUseCommand markSent(String commandId, Instant leaseExpiresAt) {
+        jdbc.update("UPDATE computer_use_command SET status = 'SENT', lease_expires_at = ? WHERE id = ?",
+                toTimestamp(leaseExpiresAt), commandId);
+        return findCommand(commandId)
+                .orElseThrow(() -> new IllegalArgumentException("Befehl nicht gefunden: " + commandId));
+    }
+
+    @Override
+    public ComputerUseCommand requeue(String commandId) {
+        jdbc.update("UPDATE computer_use_command SET status = 'PENDING', result = '', " +
+                "lease_expires_at = NULL WHERE id = ?", commandId);
         return findCommand(commandId)
                 .orElseThrow(() -> new IllegalArgumentException("Befehl nicht gefunden: " + commandId));
     }
 
     @Override
     public ComputerUseCommand updateResult(String commandId, ComputerUseCommand.Status status, String result) {
-        jdbc.update("UPDATE computer_use_command SET status = ?, result = ? WHERE id = ?",
+        jdbc.update("UPDATE computer_use_command SET status = ?, result = ?, lease_expires_at = NULL " +
+                        "WHERE id = ?",
                 status.name(), result == null ? "" : result, commandId);
         return findCommand(commandId)
                 .orElseThrow(() -> new IllegalArgumentException("Befehl nicht gefunden: " + commandId));
@@ -123,7 +135,8 @@ public class H2ComputerUseJournal implements ComputerUseJournal {
                 nullableInt(rs, "scroll_y"),
                 ComputerUseCommand.Status.valueOf(rs.getString("status")),
                 rs.getString("result"),
-                toInstant(rs.getTimestamp("created_at")));
+                toInstant(rs.getTimestamp("created_at")),
+                toInstant(rs.getTimestamp("lease_expires_at")));
     }
 
     private static Integer nullableInt(ResultSet rs, String column) throws SQLException {

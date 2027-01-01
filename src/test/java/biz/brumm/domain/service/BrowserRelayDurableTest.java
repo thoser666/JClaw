@@ -9,6 +9,11 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneOffset;
+
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
@@ -59,5 +64,30 @@ class BrowserRelayDurableTest {
         assertThat(afterThirdRestart.getCommand(first.id()).result()).isEqualTo("ok-1");
         assertThat(afterThirdRestart.getCommand(second.id()).result()).isEqualTo("ok-2");
         assertThat(afterThirdRestart.pendingCommandCount()).isZero();
+    }
+
+    @Test
+    void expiredLeaseIsRequeuedAfterRestartAndLateResultRemovesIt() {
+        BrowserRelayStore port = new BrowserRelayStore();
+        Instant start = Instant.parse("2027-01-01T10:00:00Z");
+        BrowserRelayService beforeRestart = new BrowserRelayService(port, journal,
+                Clock.fixed(start, ZoneOffset.UTC), Duration.ofSeconds(30));
+        beforeRestart.registerRelay("browser-lease-1", "ext-lease");
+        BrowserCommand first = beforeRestart.enqueueCommand("browser-lease-1", "openUrl", "{}");
+        BrowserCommand second = beforeRestart.enqueueCommand("browser-lease-1", "readPage", "{}");
+        beforeRestart.popCommand("browser-lease-1");
+
+        BrowserRelayService afterRestart = new BrowserRelayService(port, journal,
+                Clock.fixed(start.plusSeconds(31), ZoneOffset.UTC), Duration.ofSeconds(30));
+        assertThat(afterRestart.pendingCommands("browser-lease-1"))
+                .extracting(BrowserCommand::id)
+                .containsExactly(first.id(), second.id());
+
+        afterRestart.receiveResult(first.id(), BrowserCommand.Status.COMPLETED, "late");
+        assertThat(afterRestart.pendingCommands("browser-lease-1"))
+                .extracting(BrowserCommand::id)
+                .containsExactly(second.id());
+        BrowserCommand next = afterRestart.popCommand("browser-lease-1");
+        assertThat(next.id()).isEqualTo(second.id());
     }
 }

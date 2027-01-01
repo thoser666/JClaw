@@ -5,7 +5,11 @@ import biz.brumm.domain.model.BrowserRelay;
 import biz.brumm.domain.port.out.BrowserRelayPort;
 import org.junit.jupiter.api.Test;
 
+import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -181,6 +185,31 @@ class BrowserRelayServiceTest {
     }
 
     @Test
+    void expiredLeaseRequeuesCommandInOrder() {
+        Instant start = Instant.parse("2027-01-01T10:00:00Z");
+        MutableClock clock = new MutableClock(start);
+        BrowserRelayService service = new BrowserRelayService(
+                port(), null, clock, Duration.ofSeconds(30));
+        service.registerRelay("r1", "ext-1");
+        BrowserCommand first = service.enqueueCommand("r1", "openUrl", "{}");
+        BrowserCommand second = service.enqueueCommand("r1", "readPage", "{}");
+
+        BrowserCommand popped = service.popCommand("r1");
+        assertThat(popped.id()).isEqualTo(first.id());
+        assertThat(popped.leaseExpiresAt()).isEqualTo(start.plusSeconds(30));
+
+        clock.advance(Duration.ofSeconds(30));
+        BrowserCommand retried = service.popCommand("r1");
+
+        assertThat(retried.id()).isEqualTo(first.id());
+        assertThat(retried.status()).isEqualTo(BrowserCommand.Status.SENT);
+        assertThat(retried.leaseExpiresAt()).isEqualTo(start.plusSeconds(60));
+        assertThat(service.pendingCommands("r1"))
+                .extracting(BrowserCommand::id)
+                .containsExactly(second.id());
+    }
+
+    @Test
     void pendingCommandCount() {
         BrowserRelayService service = new BrowserRelayService(port());
         service.registerRelay("r1", "ext-1");
@@ -189,5 +218,32 @@ class BrowserRelayServiceTest {
         service.enqueueCommand("r2", "clickElement", "{}");
         service.enqueueCommand("r2", "readPage", "{}");
         assertThat(service.pendingCommandCount()).isEqualTo(3);
+    }
+
+    private static final class MutableClock extends Clock {
+        private Instant instant;
+
+        private MutableClock(Instant instant) {
+            this.instant = instant;
+        }
+
+        private void advance(Duration duration) {
+            instant = instant.plus(duration);
+        }
+
+        @Override
+        public ZoneId getZone() {
+            return ZoneOffset.UTC;
+        }
+
+        @Override
+        public Clock withZone(ZoneId zone) {
+            return this;
+        }
+
+        @Override
+        public Instant instant() {
+            return instant;
+        }
     }
 }

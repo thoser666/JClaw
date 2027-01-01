@@ -9,6 +9,11 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneOffset;
+
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
 
@@ -58,5 +63,25 @@ class ComputerUseDurableTest {
         assertThat(afterSecondRestart.getCommand(first.id()).result()).isEqualTo("clicked");
         assertThat(afterSecondRestart.getCommand(second.id()).result()).isEqualTo("typed");
         assertThat(afterSecondRestart.pendingCommands(session.id())).isEmpty();
+    }
+
+    @Test
+    void expiredLeaseIsRequeuedAfterRestart() {
+        ComputerUsePort port = mock(ComputerUsePort.class);
+        Instant start = Instant.parse("2027-01-01T10:00:00Z");
+        ComputerUseService beforeRestart = new ComputerUseService(port, journal,
+                Clock.fixed(start, ZoneOffset.UTC), Duration.ofSeconds(30));
+        ComputerUseSession session = beforeRestart.createSession("ctx-lease");
+        ComputerUseCommand first = beforeRestart.click(session.id(), 10, 20);
+        beforeRestart.popCommand(session.id());
+
+        ComputerUseService afterRestart = new ComputerUseService(port, journal,
+                Clock.fixed(start.plusSeconds(31), ZoneOffset.UTC), Duration.ofSeconds(30));
+        assertThat(afterRestart.pendingCommands(session.id()))
+                .extracting(ComputerUseCommand::id)
+                .containsExactly(first.id());
+        ComputerUseCommand retried = afterRestart.popCommand(session.id());
+        assertThat(retried.id()).isEqualTo(first.id());
+        assertThat(retried.leaseExpiresAt()).isEqualTo(start.plusSeconds(61));
     }
 }

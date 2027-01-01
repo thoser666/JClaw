@@ -1,5 +1,6 @@
 package biz.brumm.domain.service;
 
+import biz.brumm.config.RemoteControlProperties;
 import biz.brumm.domain.model.ComputerUseCommand;
 import biz.brumm.domain.model.ComputerUseSession;
 import biz.brumm.domain.model.Screenshot;
@@ -10,8 +11,11 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
+import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -33,6 +37,8 @@ public class ComputerUseService {
 
     private final ComputerUsePort computerUsePort;
     private final ComputerUseJournal journal;
+    private final Clock clock;
+    private final Duration leaseTimeout;
 
     private final Map<String, ComputerUseSession> sessions = new ConcurrentHashMap<>();
     private final Map<String, List<ComputerUseCommand>> commandQueues = new ConcurrentHashMap<>();
@@ -44,11 +50,26 @@ public class ComputerUseService {
         this(computerUsePort, null);
     }
 
-    @Autowired
     public ComputerUseService(ComputerUsePort computerUsePort, ComputerUseJournal journal) {
+        this(computerUsePort, journal, Clock.systemUTC(),
+                RemoteControlProperties.DEFAULT_COMMAND_LEASE_TIMEOUT);
+    }
+
+    public ComputerUseService(ComputerUsePort computerUsePort, ComputerUseJournal journal,
+                              Clock clock, Duration leaseTimeout) {
         this.computerUsePort = computerUsePort;
         this.journal = journal;
+        this.clock = clock == null ? Clock.systemUTC() : clock;
+        this.leaseTimeout = leaseTimeout == null || leaseTimeout.isZero() || leaseTimeout.isNegative()
+                ? RemoteControlProperties.DEFAULT_COMMAND_LEASE_TIMEOUT : leaseTimeout;
         restoreState();
+    }
+
+    @Autowired
+    public ComputerUseService(ComputerUsePort computerUsePort, ComputerUseJournal journal,
+                              RemoteControlProperties properties, Clock clock) {
+        this(computerUsePort, journal, clock,
+                properties == null ? null : properties.commandLeaseTimeout());
     }
 
     /**
@@ -67,6 +88,7 @@ public class ComputerUseService {
                 commandQueues.computeIfAbsent(command.sessionId(), k -> new ArrayList<>()).add(command);
             }
         }
+        requeueExpired();
     }
 
     /* ---------- Sessions ---------- */
@@ -187,16 +209,17 @@ public class ComputerUseService {
      * aus der Warteschlange (wird vom Adapter per Polling abgerufen).
      */
     public ComputerUseCommand popCommand(String sessionId) {
+        requeueExpired();
         List<ComputerUseCommand> queue = commandQueues.get(sessionId);
         if (queue == null || queue.isEmpty()) {
             return null;
         }
         ComputerUseCommand command = queue.remove(0);
-        ComputerUseCommand sent = command.withStatus(ComputerUseCommand.Status.SENT);
+        ComputerUseCommand sent = command.withSent(clock.instant().plus(leaseTimeout));
         commandsById.put(sent.id(), sent);
         commandQueues.put(sessionId, queue);
         if (journal != null) {
-            journal.markSent(sent.id());
+            journal.markSent(sent.id(), sent.leaseExpiresAt());
         }
         log.debug("Befehl poped für Session {}: {}", sessionId, command.id());
         return sent;
@@ -215,13 +238,19 @@ public class ComputerUseService {
         }
         ComputerUseCommand updated = known.withStatus(status).withResult(result);
         commandsById.put(commandId, updated);
-        // Liegt der Befehl noch in der Warteschlange (nicht abgeholt), dort ebenfalls aktualisieren.
+        // Liegt der Befehl noch in der Warteschlange (nicht abgeholt oder erneut eingereiht),
+        // entfernen terminale Ergebnisse ihn aus der Queue.
         List<ComputerUseCommand> queue = commandQueues.get(known.sessionId());
         if (queue != null) {
-            for (int i = 0; i < queue.size(); i++) {
-                if (queue.get(i).id().equals(commandId)) {
-                    queue.set(i, updated);
-                    break;
+            if (updated.status() == ComputerUseCommand.Status.COMPLETED
+                    || updated.status() == ComputerUseCommand.Status.FAILED) {
+                queue.removeIf(c -> c.id().equals(commandId));
+            } else {
+                for (int i = 0; i < queue.size(); i++) {
+                    if (queue.get(i).id().equals(commandId)) {
+                        queue.set(i, updated);
+                        break;
+                    }
                 }
             }
         }
@@ -335,6 +364,24 @@ public class ComputerUseService {
     }
 
     /* ---------- Hilfen ---------- */
+
+    private void requeueExpired() {
+        Instant now = clock.instant();
+        List<ComputerUseCommand> expired = commandsById.values().stream()
+                .filter(c -> c.status() == ComputerUseCommand.Status.SENT)
+                .filter(c -> c.leaseExpiresAt() == null || !c.leaseExpiresAt().isAfter(now))
+                .sorted(Comparator.comparing(ComputerUseCommand::createdAt).reversed())
+                .toList();
+        for (ComputerUseCommand command : expired) {
+            ComputerUseCommand requeued = command.withRequeued();
+            commandsById.put(requeued.id(), requeued);
+            commandQueues.computeIfAbsent(requeued.sessionId(), k -> new ArrayList<>()).add(0, requeued);
+            if (journal != null) {
+                journal.requeue(requeued.id());
+            }
+            log.warn("Computer-Use-Befehl {}: Lease abgelaufen; erneut eingereiht.", command.id());
+        }
+    }
 
     private ComputerUseCommand enqueueCommand(ComputerUseCommand command) {
         commandQueues.computeIfAbsent(command.sessionId(), k -> new ArrayList<>()).add(command);

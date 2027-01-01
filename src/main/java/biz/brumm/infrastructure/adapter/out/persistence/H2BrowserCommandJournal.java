@@ -22,7 +22,7 @@ public class H2BrowserCommandJournal implements BrowserCommandJournal {
     private static final String SELECT_RELAY =
             "id, extension_id, status, last_heartbeat, pending_commands, created_at";
     private static final String SELECT_COMMAND =
-            "id, relay_id, action, payload, status, result, created_at";
+            "id, relay_id, action, payload, status, result, created_at, lease_expires_at";
 
     private final JdbcTemplate jdbc;
 
@@ -57,23 +57,34 @@ public class H2BrowserCommandJournal implements BrowserCommandJournal {
     @Override
     public BrowserCommand enqueue(BrowserCommand command) {
         jdbc.update(
-                "INSERT INTO browser_command (id, relay_id, action, payload, status, result, created_at) " +
-                        "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO browser_command (id, relay_id, action, payload, status, result, created_at, " +
+                        "lease_expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                 command.id(), command.relayId(), command.action(), command.payload(),
-                command.status().name(), command.result(), toTimestamp(command.createdAt()));
+                command.status().name(), command.result(), toTimestamp(command.createdAt()),
+                toTimestamp(command.leaseExpiresAt()));
         return command;
     }
 
     @Override
-    public BrowserCommand markSent(String commandId) {
-        jdbc.update("UPDATE browser_command SET status = 'SENT' WHERE id = ?", commandId);
+    public BrowserCommand markSent(String commandId, Instant leaseExpiresAt) {
+        jdbc.update("UPDATE browser_command SET status = 'SENT', lease_expires_at = ? WHERE id = ?",
+                toTimestamp(leaseExpiresAt), commandId);
+        return findCommand(commandId)
+                .orElseThrow(() -> new IllegalArgumentException("Befehl nicht gefunden: " + commandId));
+    }
+
+    @Override
+    public BrowserCommand requeue(String commandId) {
+        jdbc.update("UPDATE browser_command SET status = 'PENDING', result = '', " +
+                "lease_expires_at = NULL WHERE id = ?", commandId);
         return findCommand(commandId)
                 .orElseThrow(() -> new IllegalArgumentException("Befehl nicht gefunden: " + commandId));
     }
 
     @Override
     public BrowserCommand updateResult(String commandId, BrowserCommand.Status status, String result) {
-        jdbc.update("UPDATE browser_command SET status = ?, result = ? WHERE id = ?",
+        jdbc.update("UPDATE browser_command SET status = ?, result = ?, lease_expires_at = NULL " +
+                        "WHERE id = ?",
                 status.name(), result == null ? "" : result, commandId);
         return findCommand(commandId)
                 .orElseThrow(() -> new IllegalArgumentException("Befehl nicht gefunden: " + commandId));
@@ -113,7 +124,8 @@ public class H2BrowserCommandJournal implements BrowserCommandJournal {
                 rs.getString("payload"),
                 BrowserCommand.Status.valueOf(rs.getString("status")),
                 toInstant(rs.getTimestamp("created_at")),
-                rs.getString("result"));
+                rs.getString("result"),
+                toInstant(rs.getTimestamp("lease_expires_at")));
     }
 
     private static Timestamp toTimestamp(Instant instant) {

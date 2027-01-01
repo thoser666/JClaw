@@ -3,6 +3,7 @@ package biz.brumm.domain.port.out;
 import biz.brumm.domain.model.BrowserCommand;
 import biz.brumm.domain.model.BrowserRelay;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 
@@ -17,7 +18,9 @@ public interface BrowserCommandJournal {
 
     BrowserCommand enqueue(BrowserCommand command);
 
-    BrowserCommand markSent(String commandId);
+    BrowserCommand markSent(String commandId, Instant leaseExpiresAt);
+
+    BrowserCommand requeue(String commandId);
 
     BrowserCommand updateResult(String commandId, BrowserCommand.Status status, String result);
 

@@ -12,11 +12,13 @@ import java.time.Instant;
  * @param status      Befehls-Status (PENDING, SENT, COMPLETED, FAILED)
  * @param createdAt   Erstellungszeitpunkt
  * @param result      Ergebnis der Aktion (optional, erst nach COMPLETED/FAILED gefüllt)
+ * @param leaseExpiresAt Ablaufzeitpunkt der SENT-Lease (optional)
  */
 public record BrowserCommand(String id, String relayId,
                               String action, String payload,
                               BrowserCommand.Status status,
-                              Instant createdAt, String result) {
+                              Instant createdAt, String result,
+                              Instant leaseExpiresAt) {
 
     public enum Status {
         PENDING, SENT, COMPLETED, FAILED
@@ -31,11 +33,16 @@ public record BrowserCommand(String id, String relayId,
         if (result == null) result = "";
     }
 
+    public BrowserCommand(String id, String relayId, String action, String payload,
+                          BrowserCommand.Status status, Instant createdAt, String result) {
+        this(id, relayId, action, payload, status, createdAt, result, null);
+    }
+
     /**
      * Liefert eine Kopie mit neuem Status.
      */
     public BrowserCommand withStatus(Status newStatus) {
-        return new BrowserCommand(id, relayId, action, payload, newStatus, createdAt, result);
+        return new BrowserCommand(id, relayId, action, payload, newStatus, createdAt, result, null);
     }
 
     /**
@@ -43,6 +50,20 @@ public record BrowserCommand(String id, String relayId,
      */
     public BrowserCommand withResult(String result) {
         return new BrowserCommand(id, relayId, action, payload, status, createdAt,
-                result == null ? "" : result);
+                result == null ? "" : result, null);
+    }
+
+    /**
+     * Markiert den Befehl als abgeholt und setzt die Lease.
+     */
+    public BrowserCommand withSent(Instant expiresAt) {
+        return new BrowserCommand(id, relayId, action, payload, Status.SENT, createdAt, "", expiresAt);
+    }
+
+    /**
+     * Setzt den Befehl fuer einen erneuten Versuch zurueck in die Warteschlange.
+     */
+    public BrowserCommand withRequeued() {
+        return new BrowserCommand(id, relayId, action, payload, Status.PENDING, createdAt, "", null);
     }
 }
