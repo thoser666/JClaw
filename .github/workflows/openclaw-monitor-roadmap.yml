@@ -3,7 +3,7 @@ name: "OpenClaw Monitor — Roadmap & Parity-Liste"
 # Prüft wöchentlich (und manuell per workflow_dispatch) auf neue OpenClaw-Versionen
 # und Community-Feature-Requests und trägt relevante Neuerungen als P-Items in die
 # Paritäts-Roadmap (docs/parity-roadmap.md) ein. Die zuletzt geprüfte Version wird
-# in .github/state/openclaw-last-checked.txt persistiert (auto-commit).
+# in .github/state/openclaw-last-checked.txt persistiert und nach bestandenen Required Checks auf develop zugestellt.
 on:
   schedule:
     # Jeden Dienstag 09:00 UTC (nach dem Haupt-Monitor am Montag)
@@ -24,10 +24,13 @@ on:
 permissions:
   contents: write
   issues: write
+  actions: write
+  checks: read
 
 jobs:
   check:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
 
     steps:
     - name: Checkout repository
@@ -76,17 +79,17 @@ jobs:
           --body "Neue OpenClaw-Features/Community-Wünsche wurden als P-Items in docs/parity-roadmap.md eingetragen. Bitte prüfen und priorisieren." \
           --label "openclaw-monitor"
 
-    # STATE-Datei (zuletzt geprüfte Version) committen, falls geändert.
-    - name: Commit updated state and roadmap
+    # STATE/Roadmap committen und ueber Automations-Branch mit Required Checks nach develop pushen.
+    - name: Commit updated state and roadmap, publish to develop
       env:
         GH_TOKEN: "${{ github.token }}"
       run: |
         git config user.name "github-actions[bot]"
         git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
         git add .github/state/openclaw-last-checked.txt docs/parity-roadmap.md
-        if ! git diff --cached --quiet; then
-          git commit -m "chore(monitor): OpenClaw-Roadmap-Sync"
-          git push
-        else
+        if git diff --cached --quiet; then
           echo "STATE/Roadmap unverändert – kein Commit nötig."
+          exit 0
         fi
+        git commit -m "chore(monitor): OpenClaw-Roadmap-Sync"
+        bash .github/scripts/publish-to-develop.sh "automation/openclaw-monitor-roadmap"

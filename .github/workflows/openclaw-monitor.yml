@@ -4,7 +4,7 @@ name: "OpenClaw Monitor (wöchentlich)"
 # und Community-Feature-Requests, bewertet deren Relevanz für die JClaw-Vision
 # und hält dazu genau EIN Triage-Issue aktuell (Checkliste im Issue-Body).
 # Die zuletzt geprüfte Version wird in .github/state/openclaw-last-checked.txt
-# persistiert (auto-commit).
+# persistiert und nach bestandenen Required Checks auf develop zugestellt.
 on:
   schedule:
     # Jeden Montag 08:00 UTC
@@ -20,10 +20,13 @@ on:
 permissions:
   contents: write
   issues: write
+  actions: write
+  checks: read
 
 jobs:
   check:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
 
     steps:
     - name: Checkout repository
@@ -71,17 +74,17 @@ jobs:
           gh issue create --title "$TITLE" --body-file "$BODY_FILE" --label "$LABEL"
         fi
 
-    # STATE-Datei (zuletzt geprüfte Version) committen, falls geändert.
-    - name: Commit updated state
+    # STATE-Datei committen und ueber Automations-Branch mit Required Checks nach develop pushen.
+    - name: Commit updated state and publish to develop
       env:
         GH_TOKEN: "${{ github.token }}"
       run: |
         git config user.name "github-actions[bot]"
         git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
         git add .github/state/openclaw-last-checked.txt
-        if ! git diff --cached --quiet; then
-          git commit -m "chore(monitor): OpenClaw-Versionsstand aktualisieren"
-          git push
-        else
+        if git diff --cached --quiet; then
           echo "STATE unverändert – kein Commit nötig."
+          exit 0
         fi
+        git commit -m "chore(monitor): OpenClaw-Versionsstand aktualisieren"
+        bash .github/scripts/publish-to-develop.sh "automation/openclaw-monitor"
