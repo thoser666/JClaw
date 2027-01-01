@@ -7,6 +7,7 @@ import biz.brumm.config.McpConsentProperties;
 import biz.brumm.config.PluginRuntimeProperties;
 import biz.brumm.config.PromptInjectionProperties;
 import biz.brumm.config.RateLimitProperties;
+import biz.brumm.config.SandboxProperties;
 import biz.brumm.config.ShellToolProperties;
 import biz.brumm.config.TaintTrackingProperties;
 import biz.brumm.config.ToolPolicyProperties;
@@ -61,6 +62,8 @@ class GuardrailConformityTest {
     private McpConsentProperties mcpConsent;
     @Autowired
     private ShellToolProperties shellTool;
+    @Autowired
+    private SandboxProperties sandbox;
 
     @Test
     void guardBeansAreWired() {
@@ -176,6 +179,18 @@ class GuardrailConformityTest {
                 .isEmpty();
         assertThat(shellTool.allowedEnvironmentVariables())
                 .describedAs("Shell-Werkzeug erbt ohne explizite Allowlist keine Host-Variablen.")
+                .isEmpty();
+        assertThat(sandbox.enabled())
+                .describedAs("Sandbox darf nicht ohne explizite Freigabe aktiv sein (No-op).")
+                .isFalse();
+        assertThat(sandbox.shell().workdirRoots())
+                .describedAs("Ohne explizite Konfiguration gilt nur das konfigurierte Arbeitsverzeichnis.")
+                .isEmpty();
+        assertThat(sandbox.shell().allowCommands())
+                .describedAs("Ohne explizite Allowlist ist kein Shell-Befehl erlaubt (fail-closed).")
+                .isEmpty();
+        assertThat(sandbox.shell().envAllowlist())
+                .describedAs("Shell-Sandbox erbt ohne explizite Allowlist keine Host-Variablen.")
                 .isEmpty();
         assertThat(toolPolicy.allow())
                 .describedAs("Tool-Allowliste muss ohne Voreinträge ausgeliefert werden.")

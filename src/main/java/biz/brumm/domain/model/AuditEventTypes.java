@@ -27,6 +27,7 @@ public final class AuditEventTypes {
     public static final String MCP_CONSENT_GRANTED = "mcp.consent.granted";
     public static final String MCP_CONSENT_REVOKED = "mcp.consent.revoked";
     public static final String MCP_CONSENT_BLOCKED = "mcp.consent.blocked";
+    public static final String SANDBOX_BLOCKED = "sandbox.blocked";
 
     private AuditEventTypes() {
     }

@@ -165,6 +165,10 @@ Die JSON5-Datei wird beim Start automatisch geladen und überschreibt Werte aus 
 | `jclaw.agent.shelltool.timeout-seconds` | `30` | Maximale Laufzeit eines Befehls |
 | `jclaw.agent.shelltool.max-output-chars` | `10000` | Maximale Zeichenanzahl der zurückgegebenen Ausgabe |
 | `jclaw.agent.shelltool.allowed-environment-variables` | `-` (leer) | Zusätzlich an Shell-Befehle freigegebene Host-Umgebungsvariablen (kommagetrennt; z. B. `PATH` für den Host-PATH). Leer = nur minimale Umgebung |
+| `jclaw.security.sandbox.enabled` | `false` | Schaltet die Shell-Sandbox frei (Deny-by-Default; `false` = No-op, Issue #67 Stufe 1) |
+| `jclaw.security.sandbox.shell.workdir-roots` | `-` (leer) | Erlaubte Wurzeln für das Arbeitsverzeichnis (leer = nur `jclaw.agent.shelltool.workdir`) |
+| `jclaw.security.sandbox.shell.allow-commands` | `-` (leer) | Erlaubte Befehle/Programme für `runCommand` (leer = kein Befehl erlaubt, fail-closed) |
+| `jclaw.security.sandbox.shell.env-allowlist` | `-` (leer) | Bei aktiver Sandbox freigegebene Host-Umgebungsvariablen (leer = nur minimale Umgebung ohne Secrets; ersetzt dann `jclaw.agent.shelltool.allowed-environment-variables`) |
 | `jclaw.mcp.enabled` | `false` | Schaltet die MCP-Integration frei (nur `true` verbindet Server, Deny-by-Default) |
 | `jclaw.mcp.request-timeout` | `60s` | Timeout für Anfragen an MCP-Server |
 | `jclaw.mcp.servers.<name>.url` | `-` | Basis-URL eines HTTP-MCP-Servers (Endpunkt `/mcp` wird angehängt) |
@@ -408,6 +412,14 @@ Sobald `jclaw.agent.shelltool.enabled=true` gesetzt ist, erhält der Agent das W
 * Ein Befehl wird nach `jclaw.agent.shelltool.timeout-seconds` Sekunden abgebrochen (inkl. Kindprozessen).
 * Die Ausgabe wird auf `jclaw.agent.shelltool.max-output-chars` Zeichen gekürzt; auch Exit-Codes werden gemeldet.
 * Der Prozess startet mit einer minimalen Umgebung ohne geerbte Host-Variablen: gesetzt sind nur `PATH` und `TMPDIR` (unter Windows `SystemRoot`, `SystemDrive`, `COMSPEC`, `PATH`, `PATHEXT`, `TEMP`, `TMP`). Tokens, API-Keys oder Profilpfade aus der Host-Umgebung sind im Befehl nicht sichtbar (Sicherheits-Baseline, Issue #67). Über `jclaw.agent.shelltool.allowed-environment-variables` lassen sich einzelne Host-Variablen gezielt freigeben (z. B. `PATH`, um eigene Tool-Pfade wieder zu nutzen); nur bewusst gewählte Variablen eintragen, keine Tokens oder API-Keys.
+
+**Shell-Sandbox (Issue #67, Stufe 1):** Mit `jclaw.security.sandbox.enabled=true` prüft JClaw jeden Befehl vor dem Prozessstart:
+
+* **Umgebung:** Es gelten nur die Variablen aus `jclaw.security.sandbox.shell.env-allowlist`; leer bedeutet minimale Standardumgebung ohne Host-Secrets. Bei aktiver Sandbox ersetzt diese Liste `jclaw.agent.shelltool.allowed-environment-variables`.
+* **Arbeitsverzeichnis:** `jclaw.agent.shelltool.workdir` muss real (inkl. Symlink-Auflösung) innerhalb von `jclaw.security.sandbox.shell.workdir-roots` liegen; leer erlaubt nur das konfigurierte Arbeitsverzeichnis selbst. Pfadargumente, die die Wurzeln per `..`, absolutem Pfad oder Symlink verlassen, werden blockiert.
+* **Befehle:** Das erste Befehlswort muss exakt in `jclaw.security.sandbox.shell.allow-commands` stehen (leer = kein Befehl erlaubt). Shell-Metazeichen, Verkettungen, Umleitungen und Substitution (`;`, `&&`, `||`, `|`, `>`, `<`, `$(...)`, Backticks, Zeilenumbrüche) werden fail-closed blockiert; Anführungszeichen sind erlaubt.
+* **Audit:** Blockaden schreiben `sandbox.blocked` mit Komponente `shell`, Grund und gekürzter, redigierter Referenz (höchstens 120 Zeichen); vollständige Befehle, Argumente und Secrets werden nicht protokolliert.
+* **Grenzen:** Stufe 1 begrenzt die Ausführung auf Prozessebene; Netzwerk- und OS-Isolation (`bwrap`/`sandbox-exec`) und die Sidecar-Sandbox folgen in den nächsten Stufen von Issue #67. Die Sandbox ist eine Begrenzung, keine Garantie gegen alle Angriffe.
 
 **Sicherheitshinweis:** Shell-Ausführung ist mächtig und riskant. Standardmäßig ist das Werkzeug deaktiviert — aktivieren Sie es nur in kontrollierten Umgebungen.
 
