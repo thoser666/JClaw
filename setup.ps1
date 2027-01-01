@@ -1,5 +1,5 @@
 param(
-    [string]$Version = "0.1.0-rc.1",
+    [string]$Version = "0.1.0",
     [int]$Port = 8080,
     [string]$Name = "jclaw",
     [string]$Volume = "jclaw-data",
@@ -17,7 +17,7 @@ Startet JClaw aus dem Release-Image.
 Verwendung: .\setup.ps1 [Optionen]
 
 Optionen:
-  -Version VERSION       Image-Tag (Standard: 0.1.0-rc.1)
+  -Version VERSION       Image-Tag (Standard: 0.1.0)
   -Port PORT             Lokaler HTTP-Port (Standard: 8080)
   -Name NAME             Container-Name (Standard: jclaw)
   -Volume NAME           Docker-Volume fuer /app/data (Standard: jclaw-data)

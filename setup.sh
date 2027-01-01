@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-DEFAULT_VERSION="0.1.0-rc.1"
+DEFAULT_VERSION="0.1.0"
 IMAGE_REPO="ghcr.io/thoser666/jclaw"
 
 VERSION="${JCLAW_VERSION:-$DEFAULT_VERSION}"

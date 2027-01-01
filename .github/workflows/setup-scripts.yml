@@ -29,6 +29,10 @@ jobs:
     - name: Checkout repository
       uses: actions/checkout@v5
 
+    - name: Test Release-Assets
+      shell: bash
+      run: bash .github/scripts/test-release-assets.sh
+
     - name: Test setup.sh
       shell: bash
       run: bash .github/scripts/test-setup-sh.sh

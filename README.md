@@ -78,7 +78,7 @@ Für einen Start aus dem Release-Image gibt es zwei Startdateien. Sie brauchen D
 .\setup.ps1
 ```
 
-Die Skripte laden `ghcr.io/thoser666/jclaw:0.1.0-rc.1`, entfernen einen vorhandenen Container `jclaw` (das Daten-Volume `jclaw-data` bleibt erhalten), starten den Container auf `127.0.0.1:8080` und warten auf `GET /api/v1/gateway/health` mit Status `UP`. Schlägt der Start fehl, zeigen sie die Container-Logs und entfernen den Container. Für Ollama setzen sie im Container `SPRING_AI_OLLAMA_BASE_URL`: Eine Loopback-Adresse (`localhost`, `127.0.0.1` oder `[::1]`) wird zu `http://host.docker.internal:<Port>`; dazu kommt `--add-host host.docker.internal:host-gateway`. Andere URLs gehen unverändert an den Container. Auf Linux muss Ollama aus dem Container erreichbar sein (z. B. `OLLAMA_HOST=0.0.0.0:11434` setzen und Ollama neu starten); unter Docker Desktop reicht die Standardbindung.
+Die Skripte laden `ghcr.io/thoser666/jclaw:0.1.0` (im Release die Version des Tags), entfernen einen vorhandenen Container `jclaw` (das Daten-Volume `jclaw-data` bleibt erhalten), starten den Container auf `127.0.0.1:8080` und warten auf `GET /api/v1/gateway/health` mit Status `UP`. Schlägt der Start fehl, zeigen sie die Container-Logs und entfernen den Container. Für Ollama setzen sie im Container `SPRING_AI_OLLAMA_BASE_URL`: Eine Loopback-Adresse (`localhost`, `127.0.0.1` oder `[::1]`) wird zu `http://host.docker.internal:<Port>`; dazu kommt `--add-host host.docker.internal:host-gateway`. Andere URLs gehen unverändert an den Container. Auf Linux muss Ollama aus dem Container erreichbar sein (z. B. `OLLAMA_HOST=0.0.0.0:11434` setzen und Ollama neu starten); unter Docker Desktop reicht die Standardbindung.
 
 Optionen: `--version`/`-Version`, `--port`/`-Port`, `--name`/`-Name`, `--volume`/`-Volume`, `--timeout`/`-TimeoutSeconds`; Hilfe mit `./setup.sh --help` oder `.\setup.ps1 -Help`. Beispiel: `./setup.sh --version 0.1.0`.
 
@@ -93,6 +93,46 @@ Der Doctor-Check prüft vor dem Start oder bei Problemen Docker, Port, Ollama, M
 ```
 
 Ollama-URL und Modell setzt man mit `--ollama-url`/`-OllamaUrl` und `--model`/`-Model` (Standard: `http://127.0.0.1:11434` und `qwen3:8b`); in `setup.sh` gehen auch `JCLAW_OLLAMA_URL` und `JCLAW_MODEL`. Die Ollama-URL gilt für den Doctor (Sicht des Hosts) und für den Container (umgeschriebene URL, siehe oben), das Modell nur für den Doctor. Läuft JClaw auf dem Port, prüft der Doctor auch Auth und Readiness. Bei Readiness DOWN wegen des Modells nennt er die Container-Ollama-URL und den Neustart mit den Setup-Skripten; bei einer Loopback-URL zusätzlich den Hinweis auf die Linux-Bindung.
+
+### Offizielle Release-Assets
+
+Jedes GitHub-Release (Tag `vX.Y.Z`) enthält vier Assets:
+
+| Asset | Inhalt |
+|---|---|
+| `jclaw-X.Y.Z.jar` | ausführbares Boot-Jar |
+| `setup.sh` | Setup-Skript für Linux/macOS |
+| `setup.ps1` | Setup-Skript für Windows |
+| `SHA256SUMS` | SHA-256-Prüfsummen für `setup.sh` und `setup.ps1` |
+
+Die Setup-Skripte im Release haben die Tag-Version fest als Standard-Image-Tag (z. B. `0.1.0`). Im Repository ist `0.1.0` der Standard. Mit `--version`/`-Version` lässt sich ein anderer Tag wählen.
+
+Prüfsummen im Download-Ordner prüfen:
+
+```bash
+sha256sum -c SHA256SUMS        # Linux
+shasum -a 256 -c SHA256SUMS    # macOS
+```
+
+```powershell
+Get-FileHash .\setup.sh, .\setup.ps1 -Algorithm SHA256
+Get-Content .\SHA256SUMS
+```
+
+Der SHA-256-Wert von `Get-FileHash` muss mit dem Eintrag in `SHA256SUMS` übereinstimmen.
+
+**Windows-Execution-Policy:** Windows blockiert heruntergeladene PowerShell-Skripte standardmäßig. Falls Windows die Datei markiert hat, zuerst entsperren und das Skript nur für diesen Aufruf mit `Bypass` starten:
+
+```powershell
+Unblock-File .\setup.ps1
+powershell -ExecutionPolicy Bypass -File .\setup.ps1
+```
+
+Alternativ die Policy für den eigenen Benutzer dauerhaft auf `RemoteSigned` setzen:
+
+```powershell
+Set-ExecutionPolicy -Scope CurrentUser RemoteSigned
+```
 
 ## Dokumentation
 
