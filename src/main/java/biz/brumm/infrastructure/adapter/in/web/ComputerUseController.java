@@ -33,6 +33,7 @@ import java.util.Map;
  *   <li>{@code POST /api/v1/computer-use/sessions/{id}/interrupt} — Unterbrechung</li>
  *   <li>{@code POST /api/v1/computer-use/sessions/{id}/recover} — Wiederherstellung</li>
  *   <li>{@code GET /api/v1/computer-use/sessions/{id}/commands/next} — nächsten Befehl abholen (Adapter-seitig)</li>
+ *   <li>{@code GET /api/v1/computer-use/commands/{id}} — Befehl samt gespeichertem Ergebnis abfragen</li>
  *   <li>{@code POST /api/v1/computer-use/commands/{id}/result} — Befehlsergebnis empfangen</li>
  *   <li>{@code DELETE /api/v1/computer-use/sessions/{id}} — Session beenden</li>
  * </ul>
@@ -128,6 +129,15 @@ public class ComputerUseController {
         ComputerUseCommand command = computerUseService.popCommand(id);
         if (command == null) {
             return ResponseEntity.noContent().build();
+        }
+        return ResponseEntity.ok(command);
+    }
+
+    @GetMapping("/commands/{id}")
+    public ResponseEntity<ComputerUseCommand> getCommand(@PathVariable String id) {
+        ComputerUseCommand command = computerUseService.getCommand(id);
+        if (command == null) {
+            return ResponseEntity.notFound().build();
         }
         return ResponseEntity.ok(command);
     }

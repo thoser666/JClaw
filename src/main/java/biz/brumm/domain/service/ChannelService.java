@@ -23,6 +23,7 @@ public class ChannelService {
     private final PromptInjectionGuard promptInjectionGuard;
     private final AuditService auditService;
     private final TaintTracker taintTracker;
+    private final ChannelDeliveryService deliveryService;
     private final Map<ChannelType, ChannelAdapter> adapters = new EnumMap<>(ChannelType.class);
 
     public ChannelService(ChannelStore channelStore, List<ChannelAdapter> adapterList,
@@ -46,12 +47,21 @@ public class ChannelService {
                           CredentialLeakGuard credentialLeakGuard, PluginHookDispatcher pluginHooks,
                           PromptInjectionGuard promptInjectionGuard, AuditService auditService,
                           TaintTracker taintTracker) {
+        this(channelStore, adapterList, credentialLeakGuard, pluginHooks, promptInjectionGuard,
+                auditService, taintTracker, null);
+    }
+
+    public ChannelService(ChannelStore channelStore, List<ChannelAdapter> adapterList,
+                          CredentialLeakGuard credentialLeakGuard, PluginHookDispatcher pluginHooks,
+                          PromptInjectionGuard promptInjectionGuard, AuditService auditService,
+                          TaintTracker taintTracker, ChannelDeliveryService deliveryService) {
         this.channelStore = channelStore;
         this.credentialLeakGuard = credentialLeakGuard;
         this.pluginHooks = pluginHooks;
         this.promptInjectionGuard = promptInjectionGuard;
         this.auditService = auditService;
         this.taintTracker = taintTracker;
+        this.deliveryService = deliveryService;
         for (ChannelAdapter adapter : adapterList) {
             adapters.put(adapter.channelType(), adapter);
             registriert(adapter.channelType());
@@ -115,10 +125,6 @@ public class ChannelService {
             throw new ChannelAdapter.ChannelException(
                     "Kein Adapter fuer Channel-Typ " + channel.type() + " registriert.");
         }
-        if (!adapter.isAvailable(channel)) {
-            throw new ChannelAdapter.ChannelException(
-                    "Channel '" + channel.name() + "' ist nicht verfuegbar.");
-        }
 
         String sanitized = credentialLeakGuard.redact(content);
 
@@ -130,6 +136,21 @@ public class ChannelService {
             log.warn("Nachricht an '{}' blockiert durch message_sending-Hook: {}", channel.name(), sendDecision.message());
             throw new ChannelAdapter.ChannelException(
                     "Versand blockiert durch message_sending-Hook: " + sendDecision.message());
+        }
+
+        if (deliveryService != null) {
+            ChannelDeliveryService.DeliveryResult result = deliveryService.enqueueAndDeliver(
+                    channel, sanitized, threadId, sessionId, null);
+            if (!result.delivered()) {
+                throw new ChannelAdapter.ChannelException(
+                        result.error() + " Nachricht wurde dauerhaft vorgemerkt.");
+            }
+            return result.message();
+        }
+
+        if (!adapter.isAvailable(channel)) {
+            throw new ChannelAdapter.ChannelException(
+                    "Channel '" + channel.name() + "' ist nicht verfuegbar.");
         }
 
         ChannelMessage outbound = ChannelMessage.outbound(channel.id(), sanitized, threadId, sessionId);
@@ -169,10 +190,6 @@ public class ChannelService {
             throw new ChannelAdapter.ChannelException(
                     "Channel-Typ " + channel.type() + " unterstuetzt keine Medien-Nachrichten.");
         }
-        if (!adapter.isAvailable(channel)) {
-            throw new ChannelAdapter.ChannelException(
-                    "Channel '" + channel.name() + "' ist nicht verfuegbar.");
-        }
 
         String sanitizedCaption = caption == null ? "" : credentialLeakGuard.redact(caption);
 
@@ -186,6 +203,21 @@ public class ChannelService {
                     channel.name(), sendDecision.message());
             throw new ChannelAdapter.ChannelException(
                     "Versand blockiert durch message_sending-Hook: " + sendDecision.message());
+        }
+
+        if (deliveryService != null) {
+            ChannelDeliveryService.DeliveryResult result = deliveryService.enqueueAndDeliver(
+                    channel, sanitizedCaption, threadId, sessionId, attachment);
+            if (!result.delivered()) {
+                throw new ChannelAdapter.ChannelException(
+                        result.error() + " Nachricht wurde dauerhaft vorgemerkt.");
+            }
+            return result.message();
+        }
+
+        if (!adapter.isAvailable(channel)) {
+            throw new ChannelAdapter.ChannelException(
+                    "Channel '" + channel.name() + "' ist nicht verfuegbar.");
         }
 
         ChannelMessage outbound = ChannelMessage.outbound(channel.id(), sanitizedCaption, threadId, sessionId);

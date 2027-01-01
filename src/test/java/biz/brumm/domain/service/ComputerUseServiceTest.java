@@ -6,7 +6,11 @@ import biz.brumm.domain.model.Screenshot;
 import biz.brumm.domain.port.out.ComputerUsePort;
 import org.junit.jupiter.api.Test;
 
+import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -209,10 +213,62 @@ class ComputerUseServiceTest {
     }
 
     @Test
+    void expiredLeaseRequeuesCommandInOrder() {
+        Instant start = Instant.parse("2027-01-01T10:00:00Z");
+        MutableClock clock = new MutableClock(start);
+        ComputerUseService service = new ComputerUseService(
+                port(), null, clock, Duration.ofSeconds(30));
+        ComputerUseSession session = service.createSession("ctx-lease");
+        ComputerUseCommand first = service.click(session.id(), 1, 2);
+        ComputerUseCommand second = service.type(session.id(), "Hallo");
+
+        ComputerUseCommand popped = service.popCommand(session.id());
+        assertThat(popped.id()).isEqualTo(first.id());
+        assertThat(popped.leaseExpiresAt()).isEqualTo(start.plusSeconds(30));
+
+        clock.advance(Duration.ofSeconds(30));
+        ComputerUseCommand retried = service.popCommand(session.id());
+
+        assertThat(retried.id()).isEqualTo(first.id());
+        assertThat(retried.status()).isEqualTo(ComputerUseCommand.Status.SENT);
+        assertThat(retried.leaseExpiresAt()).isEqualTo(start.plusSeconds(60));
+        assertThat(service.pendingCommands(session.id()))
+                .extracting(ComputerUseCommand::id)
+                .containsExactly(second.id());
+    }
+
+    @Test
     void listSessionsReturnsAll() {
         ComputerUseService service = new ComputerUseService(port());
         service.createSession("ctx-1");
         service.createSession("ctx-2");
         assertThat(service.listSessions()).hasSize(2);
+    }
+
+    private static final class MutableClock extends Clock {
+        private Instant instant;
+
+        private MutableClock(Instant instant) {
+            this.instant = instant;
+        }
+
+        private void advance(Duration duration) {
+            instant = instant.plus(duration);
+        }
+
+        @Override
+        public ZoneId getZone() {
+            return ZoneOffset.UTC;
+        }
+
+        @Override
+        public Clock withZone(ZoneId zone) {
+            return this;
+        }
+
+        @Override
+        public Instant instant() {
+            return instant;
+        }
     }
 }

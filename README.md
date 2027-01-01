@@ -765,10 +765,11 @@ Desktop-Steuerung als Session- plus Befehls-Queue-Zustand (Screenshot, Klick, Te
 | `POST` | `/api/v1/computer-use/sessions/{id}/interrupt` | Session → `INTERRUPTED` |
 | `POST` | `/api/v1/computer-use/sessions/{id}/recover` | aus `INTERRUPTED` → `IDLE` |
 | `GET` | `/api/v1/computer-use/sessions/{id}/commands/next` | nächsten Befehl abholen (`SENT`) oder 204, wenn die Queue leer ist |
+| `GET` | `/api/v1/computer-use/commands/{id}` | Befehl samt gespeichertem Ergebnis abfragen (404, wenn unbekannt) |
 | `POST` | `/api/v1/computer-use/commands/{id}/result` | `{"status":"completed","result":"ok"}` |
 | `DELETE` | `/api/v1/computer-use/sessions/{id}` | Session beenden (`FAILED`, HTTP 204) |
 
-Ein Screenshot kommt als `{"id","sessionId","imageData","width","height","format","capturedAt"}` zurück, `imageData` ist Base64-kodiert. Klick/Text/Hotkey/Scroll legen einen Befehl mit Status `PENDING` in die Warteschlange; `status` beim Ergebnis ist `COMPLETED` oder `FAILED` (ungültige Werte → 400, unbekannte Session oder unbekannter Befehl → 400).
+Ein Screenshot kommt als `{"id","sessionId","imageData","width","height","format","capturedAt"}` zurück, `imageData` ist Base64-kodiert. Klick/Text/Hotkey/Scroll legen einen Befehl mit Status `PENDING` in die Warteschlange; `status` beim Ergebnis ist `COMPLETED` oder `FAILED` (ungültige Werte → 400, unbekannte Session oder unbekannter Befehl → 400). Sessions, offene Befehle und Ergebnisse werden dauerhaft in H2 gespeichert und nach einem Gateway-Neustart wiederhergestellt (P4-44). Abgeholte Befehle haben eine Lease (`jclaw.security.remote-control.command-lease-timeout`, Standard 60s); hängende `SENT`-Befehle werden nach Ablauf erneut eingereiht.
 
 **Zugriffsschutz:** Computer-Use ist eine Fernsteuerung des Desktops und deshalb Deny-by-Default — alle Endpunkte antworten mit **403**, solange `jclaw.security.remote-control.enabled` nicht gesetzt ist. Beim Freischalten verlangt der Start eine aktive API-Authentifizierung (`jclaw.auth.enabled=true`), sonst bricht die Anwendung ab; jeder erlaubte Zugriff wird mit Methode, Pfad, Client-Adresse und Auth-Status auditiert.
 
@@ -785,9 +786,10 @@ Steuerung eines Browsers über ein Relay (z. B. Chrome-Extension), das Befehle a
 | `DELETE` | `/api/v1/browser/relays/{id}` | Relay trennen (`DISCONNECTED`, HTTP 204) |
 | `POST` | `/api/v1/browser/relays/{id}/commands` | `{"action":"openUrl","payload":"{\"url\":\"https://example.com\"}"}` — Befehl einreihen (`PENDING`) |
 | `GET` | `/api/v1/browser/relays/{id}/commands/next` | nächsten Befehl abholen (`SENT`) oder 204 |
+| `GET` | `/api/v1/browser/commands/{id}` | Befehl samt gespeichertem Ergebnis abfragen (404, wenn unbekannt) |
 | `POST` | `/api/v1/browser/commands/{id}/result` | `{"status":"completed","result":"…"}` |
 
-Relay-Antwort: `{"id","extensionId","status","lastHeartbeat","pendingCommands","createdAt"}`. Ein eingereihter Befehl erhöht `pendingCommands` und setzt den Relay-Status auf `BUSY`; das Abholen dekrementiert ihn wieder (`IDLE` bei 0). Befehls-Status: `PENDING` → `SENT` → `COMPLETED`/`FAILED` — das Ergebnis lässt sich auch nach dem Abholen (`commands/next`) noch zuordnen. Die Warteschlange liegt im JVM-Speicher.
+Relay-Antwort: `{"id","extensionId","status","lastHeartbeat","pendingCommands","createdAt"}`. Ein eingereihter Befehl erhöht `pendingCommands` und setzt den Relay-Status auf `BUSY`; das Abholen dekrementiert ihn wieder (`IDLE` bei 0). Befehls-Status: `PENDING` → `SENT` → `COMPLETED`/`FAILED` — das Ergebnis lässt sich auch nach dem Abholen (`commands/next`) noch zuordnen. Relays, offene Befehle und Ergebnisse werden dauerhaft in H2 gespeichert; nach Neustart und Relay-Reconnect werden wartende Befehle in Reihenfolge ausgeliefert (P4-44). Abgeholte Befehle haben eine Lease (`jclaw.security.remote-control.command-lease-timeout`, Standard 60s); hängende `SENT`-Befehle werden nach Ablauf erneut eingereiht.
 
 **Zugriffsschutz:** Browser-Relais steuern einen echten Browser und sind wie Computer-Use Deny-by-Default — ohne `jclaw.security.remote-control.enabled=true` antworten alle Endpunkte mit **403**; beim Freischalten ist eine aktive API-Authentifizierung Pflicht (Start-Guard), und jeder Zugriff wird auditiert.
 

@@ -121,12 +121,20 @@ public class H2ChannelStore implements ChannelStore {
 
     @Override
     public ChannelMessage saveMessage(ChannelMessage message) {
-        jdbc.update(
-                "INSERT INTO channel_message (id, channel_id, external_id, direction, content, sender_id, sender_name, thread_id, session_id, timestamp) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                message.id(), message.channelId(), message.externalId(),
-                message.direction().name(), message.content(),
-                message.senderId(), message.senderName(),
-                message.threadId(), message.sessionId(), toTimestamp(message.timestamp()));
+        int updated = jdbc.update(
+                "UPDATE channel_message SET channel_id = ?, external_id = ?, direction = ?, content = ?, " +
+                        "sender_id = ?, sender_name = ?, thread_id = ?, session_id = ?, timestamp = ? WHERE id = ?",
+                message.channelId(), message.externalId(), message.direction().name(), message.content(),
+                message.senderId(), message.senderName(), message.threadId(), message.sessionId(),
+                toTimestamp(message.timestamp()), message.id());
+        if (updated == 0) {
+            jdbc.update(
+                    "INSERT INTO channel_message (id, channel_id, external_id, direction, content, sender_id, sender_name, thread_id, session_id, timestamp) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    message.id(), message.channelId(), message.externalId(),
+                    message.direction().name(), message.content(),
+                    message.senderId(), message.senderName(),
+                    message.threadId(), message.sessionId(), toTimestamp(message.timestamp()));
+        }
         return message;
     }
 

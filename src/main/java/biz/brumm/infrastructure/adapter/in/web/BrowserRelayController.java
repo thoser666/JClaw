@@ -27,6 +27,7 @@ import java.util.Map;
  *   <li>{@code DELETE /api/v1/browser/relays/{id}} — Relay trennen</li>
  *   <li>{@code POST /api/v1/browser/relays/{id}/commands} — Befehl an Relay senden</li>
  *   <li>{@code GET /api/v1/browser/relays/{id}/commands/next} — nächsten Befehl abholen (Relay-seitig)</li>
+ *   <li>{@code GET /api/v1/browser/commands/{id}} — Befehl samt gespeichertem Ergebnis abfragen</li>
  *   <li>{@code POST /api/v1/browser/commands/{id}/result} — Befehlsergebnis empfangen</li>
  * </ul>
  */
@@ -85,6 +86,15 @@ public class BrowserRelayController {
         BrowserCommand command = browserRelayService.popCommand(id);
         if (command == null) {
             return ResponseEntity.noContent().build();
+        }
+        return ResponseEntity.ok(command);
+    }
+
+    @GetMapping("/commands/{id}")
+    public ResponseEntity<BrowserCommand> getCommand(@PathVariable String id) {
+        BrowserCommand command = browserRelayService.getCommand(id);
+        if (command == null) {
+            return ResponseEntity.notFound().build();
         }
         return ResponseEntity.ok(command);
     }

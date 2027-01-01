@@ -70,7 +70,7 @@ class JClawApplicationTests {
     @Test
     void schemaMigrationIsWiredAndApplied() {
         assertThat(flyway.info().current()).isNotNull();
-        assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("7");
+        assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("9");
         assertThat(flyway.info().pending()).isEmpty();
         assertThat(jdbc.queryForObject(
                 "SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_NAME = 'SESSION'", Integer.class))
@@ -104,6 +104,20 @@ class JClawApplicationTests {
                 "SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_NAME = 'TOOL_APPROVAL'",
                 Integer.class))
                 .isEqualTo(1);
+        // V8: dauerhafte Channel-Zustellung und Befehls-Journale (P4-44).
+        assertThat(jdbc.queryForObject(
+                "SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_NAME IN "
+                        + "('CHANNEL_DELIVERY', 'BROWSER_RELAY', 'BROWSER_COMMAND', "
+                        + "'COMPUTER_USE_SESSION', 'COMPUTER_USE_COMMAND')",
+                Integer.class))
+                .isEqualTo(5);
+        // V9: Lease-Ablauf fuer abgeholte Befehle.
+        assertThat(jdbc.queryForObject(
+                "SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS WHERE "
+                        + "(TABLE_NAME = 'BROWSER_COMMAND' AND COLUMN_NAME = 'LEASE_EXPIRES_AT') OR "
+                        + "(TABLE_NAME = 'COMPUTER_USE_COMMAND' AND COLUMN_NAME = 'LEASE_EXPIRES_AT')",
+                Integer.class))
+                .isEqualTo(2);
     }
 
     @Test
