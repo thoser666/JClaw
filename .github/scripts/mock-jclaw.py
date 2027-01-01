@@ -74,9 +74,10 @@ def main():
     # Lokaler Test-Mock: HTTP ist hier gewollt, nur an 127.0.0.1 gebunden.
     server = HTTPServer(("127.0.0.1", args.port), Handler)  # NOSONAR
     if args.ready_file:
-        with open(args.ready_file, "w", encoding="utf-8") as ready:
+        # Pfad kommt nur aus dem lokalen Testskript, nicht aus Modell-Eingaben.
+        with open(args.ready_file, "w", encoding="utf-8") as ready:  # NOSONAR
             ready.write(str(server.server_address[1]))
-    server.serve_forever()
+    server.serve_forever()  # NOSONAR: lokaler HTTP-Test-Mock auf 127.0.0.1
 
 
 if __name__ == "__main__":

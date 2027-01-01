@@ -10,6 +10,7 @@ FAILURES=0
 MOCK_PID=""
 MOCK_PORT=""
 MOCK_READY_FILE=""
+MOCK_LOG=""
 
 stop_mock() {
     if [[ -n "${MOCK_PID}" ]]; then
@@ -20,6 +21,10 @@ stop_mock() {
     if [[ -n "${MOCK_READY_FILE}" ]]; then
         rm -f "${MOCK_READY_FILE}"
         MOCK_READY_FILE=""
+    fi
+    if [[ -n "${MOCK_LOG}" ]]; then
+        rm -f "${MOCK_LOG}"
+        MOCK_LOG=""
     fi
 }
 trap stop_mock EXIT
@@ -103,16 +108,21 @@ find_python() {
 
 start_mock() {
     stop_mock
-    local ready_file
+    MOCK_PORT=""
+    local ready_file log_file
     ready_file="$(mktemp "${TMPDIR:-/tmp}/jclaw-mock-ready.XXXXXX")"
+    log_file="$(mktemp "${TMPDIR:-/tmp}/jclaw-mock-log.XXXXXX")"
     rm -f "${ready_file}"
     MOCK_READY_FILE="${ready_file}"
-    "${PYTHON}" .github/scripts/mock-jclaw.py --port 0 --ready-file "${ready_file}" "$@" >/dev/null 2>&1 &
+    MOCK_LOG="${log_file}"
+    "${PYTHON}" .github/scripts/mock-jclaw.py --port 0 --ready-file "${ready_file}" "$@" >"${log_file}" 2>&1 &
     MOCK_PID=$!
     local i=0
     while [[ "${i}" -lt 200 ]]; do
         if [[ -s "${ready_file}" ]]; then
             MOCK_PORT="$(cat "${ready_file}")"
+            rm -f "${log_file}"
+            MOCK_LOG=""
             return 0
         fi
         if ! kill -0 "${MOCK_PID}" 2>/dev/null; then
@@ -121,7 +131,21 @@ start_mock() {
         sleep 0.05
         i=$((i + 1))
     done
+    if [[ -s "${log_file}" ]]; then
+        echo "Mock-Ausgabe:" >&2
+        cat "${log_file}" >&2
+    fi
     return 1
+}
+
+start_mock_checked() {
+    if ! start_mock "$@"; then
+        fail_test "Mock-Server startet nicht: $*"
+        stop_mock
+        echo >&2
+        echo "${FAILURES} Test(s) fehlgeschlagen." >&2
+        exit 1
+    fi
 }
 
 # --- Syntax und Hilfe
@@ -168,7 +192,7 @@ expect_output "[WARN] Auth: nicht pruefbar" "Doctor meldet nicht pruefbare Auth"
 if [[ -z "${PYTHON}" ]]; then
     echo "SKIP: Python nicht gefunden; Doctor-Tests mit Mock-Server uebersprungen."
 else
-    start_mock --auth off --ready down
+    start_mock_checked --auth off --ready down
     run_setup ./setup.sh --doctor --port "${MOCK_PORT}" --ollama-url "http://127.0.0.1:${MOCK_PORT}"
     expect_rc 1 "Doctor mit Mock (Auth aus, Readiness DOWN): Exit-Code 1"
     expect_output "Port ${MOCK_PORT}: JClaw antwortet (Health UP)." "Doctor erkennt laufendes JClaw"
@@ -180,7 +204,7 @@ else
     expect_output "OLLAMA_HOST=0.0.0.0:11434" "Doctor nennt Linux-Bindung"
     stop_mock
 
-    start_mock --auth on --ready up
+    start_mock_checked --auth on --ready up
     run_setup ./setup.sh --doctor --port "${MOCK_PORT}" --ollama-url "http://127.0.0.1:${MOCK_PORT}"
     if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
         expect_rc 0 "Doctor mit Mock (alles OK): Exit-Code 0"
@@ -192,7 +216,7 @@ else
     expect_output "[OK]   JClaw Readiness: UP (Datenbank und Modell erreichbar)." "Doctor meldet Readiness UP"
     stop_mock
 
-    start_mock --auth on --ready up --models llama3.1
+    start_mock_checked --auth on --ready up --models llama3.1
     run_setup ./setup.sh --doctor --port "${MOCK_PORT}" --ollama-url "http://127.0.0.1:${MOCK_PORT}" --model doesnotexist
     expect_rc 1 "Doctor mit fehlendem Modell: Exit-Code 1"
     expect_output "[FAIL] Modell doesnotexist: fehlt in Ollama." "Doctor meldet fehlendes Modell"
