@@ -2,9 +2,11 @@ package biz.brumm.domain.service;
 
 import biz.brumm.domain.model.BrowserCommand;
 import biz.brumm.domain.model.BrowserRelay;
+import biz.brumm.domain.port.out.BrowserCommandJournal;
 import biz.brumm.domain.port.out.BrowserRelayPort;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import java.time.Instant;
@@ -33,6 +35,7 @@ public class BrowserRelayService {
     private static final Logger log = LoggerFactory.getLogger(BrowserRelayService.class);
 
     private final BrowserRelayPort relayPort;
+    private final BrowserCommandJournal journal;
 
     private final Map<String, BrowserRelay> relays = new ConcurrentHashMap<>();
     private final Map<String, List<BrowserCommand>> commandQueues = new ConcurrentHashMap<>();
@@ -40,7 +43,38 @@ public class BrowserRelayService {
     private final Map<String, BrowserCommand> commandsById = new ConcurrentHashMap<>();
 
     public BrowserRelayService(BrowserRelayPort relayPort) {
+        this(relayPort, null);
+    }
+
+    @Autowired
+    public BrowserRelayService(BrowserRelayPort relayPort, BrowserCommandJournal journal) {
         this.relayPort = relayPort;
+        this.journal = journal;
+        restoreState();
+    }
+
+    /**
+     * Stellt Relays und offene Befehle aus dem dauerhaften Journal wieder her (P4-44).
+     */
+    private void restoreState() {
+        if (journal == null) {
+            return;
+        }
+        for (BrowserRelay relay : journal.loadRelays()) {
+            relays.put(relay.id(), relay);
+        }
+        for (BrowserCommand command : journal.loadOpenCommands()) {
+            commandsById.put(command.id(), command);
+            if (command.status() == BrowserCommand.Status.PENDING) {
+                commandQueues.computeIfAbsent(command.relayId(), k -> new ArrayList<>()).add(command);
+            }
+        }
+        // Zaehler an die tatsaechlich wartenden Befehle angleichen.
+        for (BrowserRelay relay : new ArrayList<>(relays.values())) {
+            int pending = commandQueues.getOrDefault(relay.id(), List.of()).size();
+            relays.put(relay.id(), new BrowserRelay(relay.id(), relay.extensionId(), relay.status(),
+                    relay.lastHeartbeat(), pending, relay.createdAt()));
+        }
     }
 
     /* ---------- Relay-Verwaltung ---------- */
@@ -62,6 +96,9 @@ public class BrowserRelayService {
         }
         relays.put(relayId, relay);
         relayPort.registerRelay(relay);
+        if (journal != null) {
+            journal.saveRelay(relay);
+        }
         log.info("Browser-Relay registriert: {} (extension={})", relayId, extensionId);
         return relay;
     }
@@ -91,6 +128,9 @@ public class BrowserRelayService {
         BrowserRelay updated = relay.withHeartbeat();
         relays.put(relayId, updated);
         relayPort.registerRelay(updated);
+        if (journal != null) {
+            journal.saveRelay(updated);
+        }
         return updated;
     }
 
@@ -107,6 +147,9 @@ public class BrowserRelayService {
                 relay.pendingCommands(), relay.createdAt());
         relays.put(relayId, updated);
         relayPort.registerRelay(updated);
+        if (journal != null) {
+            journal.saveRelay(updated);
+        }
         log.info("Browser-Relay getrennt: {}", relayId);
         return updated;
     }
@@ -131,8 +174,13 @@ public class BrowserRelayService {
                 BrowserCommand.Status.PENDING, Instant.now(), "");
         commandQueues.computeIfAbsent(relayId, k -> new ArrayList<>()).add(command);
         commandsById.put(command.id(), command);
-        relays.put(relayId, relay.withCommandAdded());
+        BrowserRelay updatedRelay = relay.withCommandAdded();
+        relays.put(relayId, updatedRelay);
         relayPort.enqueueCommand(command);
+        if (journal != null) {
+            journal.enqueue(command);
+            journal.saveRelay(updatedRelay);
+        }
         log.debug("Befehl enqueued für Relay {}: {} {}", relayId, action, payload);
         return command;
     }
@@ -150,8 +198,13 @@ public class BrowserRelayService {
         BrowserCommand sent = command.withStatus(BrowserCommand.Status.SENT);
         commandsById.put(sent.id(), sent);
         commandQueues.put(relayId, queue);
-        relays.put(relayId, relayWithDecremented(relayId));
+        BrowserRelay updatedRelay = relayWithDecremented(relayId);
+        relays.put(relayId, updatedRelay);
         relayPort.enqueueCommand(sent);
+        if (journal != null) {
+            journal.markSent(sent.id());
+            journal.saveRelay(updatedRelay);
+        }
         log.debug("Befehl poped für Relay {}: {}", relayId, command.id());
         return sent;
     }
@@ -162,6 +215,9 @@ public class BrowserRelayService {
      */
     public BrowserCommand receiveResult(String commandId, BrowserCommand.Status status, String result) {
         BrowserCommand known = commandsById.get(commandId);
+        if (known == null && journal != null) {
+            known = journal.findCommand(commandId).orElse(null);
+        }
         if (known == null) {
             throw new IllegalArgumentException("Befehl nicht gefunden: " + commandId);
         }
@@ -178,8 +234,22 @@ public class BrowserRelayService {
             }
         }
         relayPort.updateCommandStatus(commandId, status, result);
+        if (journal != null) {
+            journal.updateResult(commandId, status, result);
+        }
         log.debug("Befehl-Ergebnis empfangen: {} -> {} {}", commandId, status, result);
         return updated;
+    }
+
+    /**
+     * Liefert einen bekannten Befehl samt gespeichertem Ergebnis (auch nach Neustart).
+     */
+    public BrowserCommand getCommand(String commandId) {
+        BrowserCommand known = commandsById.get(commandId);
+        if (known != null) {
+            return known;
+        }
+        return journal == null ? null : journal.findCommand(commandId).orElse(null);
     }
 
     /**

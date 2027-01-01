@@ -118,6 +118,25 @@ class BrowserRelayControllerTest {
     }
 
     @Test
+    void getCommandReturnsStoredResult() throws Exception {
+        BrowserRelayService service = mock(BrowserRelayService.class);
+        BrowserCommand cmd = new BrowserCommand("c1", "r1", "readPage", "{}",
+                BrowserCommand.Status.COMPLETED, Instant.now(), "<html/>");
+        when(service.getCommand("c1")).thenReturn(cmd);
+        mvc(service).perform(get("/api/v1/browser/commands/c1"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.result").value("<html/>"));
+    }
+
+    @Test
+    void getCommandNotFound() throws Exception {
+        BrowserRelayService service = mock(BrowserRelayService.class);
+        when(service.getCommand("nope")).thenReturn(null);
+        mvc(service).perform(get("/api/v1/browser/commands/nope"))
+                .andExpect(status().isNotFound());
+    }
+
+    @Test
     void receiveResult() throws Exception {
         BrowserRelayService service = mock(BrowserRelayService.class);
         mvc(service).perform(post("/api/v1/browser/commands/c1/result")

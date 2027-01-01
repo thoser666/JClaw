@@ -132,6 +132,7 @@ class ApiSurfaceConformityTest {
             "POST /api/v1/computer-use/sessions/{id}/interrupt",
             "POST /api/v1/computer-use/sessions/{id}/recover",
             "GET /api/v1/computer-use/sessions/{id}/commands/next",
+            "GET /api/v1/computer-use/commands/{id}",
             "POST /api/v1/computer-use/commands/{id}/result",
             "DELETE /api/v1/computer-use/sessions/{id}",
             // BrowserRelayController (P4-11)
@@ -142,6 +143,7 @@ class ApiSurfaceConformityTest {
             "DELETE /api/v1/browser/relays/{id}",
             "POST /api/v1/browser/relays/{id}/commands",
             "GET /api/v1/browser/relays/{id}/commands/next",
+            "GET /api/v1/browser/commands/{id}",
             "POST /api/v1/browser/commands/{id}/result",
             // PromptCacheController (P4-17)
             "GET /api/v1/promptcache",

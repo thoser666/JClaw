@@ -3,9 +3,11 @@ package biz.brumm.domain.service;
 import biz.brumm.domain.model.ComputerUseCommand;
 import biz.brumm.domain.model.ComputerUseSession;
 import biz.brumm.domain.model.Screenshot;
+import biz.brumm.domain.port.out.ComputerUseJournal;
 import biz.brumm.domain.port.out.ComputerUsePort;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import java.time.Instant;
@@ -30,6 +32,7 @@ public class ComputerUseService {
     private static final Logger log = LoggerFactory.getLogger(ComputerUseService.class);
 
     private final ComputerUsePort computerUsePort;
+    private final ComputerUseJournal journal;
 
     private final Map<String, ComputerUseSession> sessions = new ConcurrentHashMap<>();
     private final Map<String, List<ComputerUseCommand>> commandQueues = new ConcurrentHashMap<>();
@@ -38,7 +41,32 @@ public class ComputerUseService {
     private final Map<String, Screenshot> screenshots = new ConcurrentHashMap<>();
 
     public ComputerUseService(ComputerUsePort computerUsePort) {
+        this(computerUsePort, null);
+    }
+
+    @Autowired
+    public ComputerUseService(ComputerUsePort computerUsePort, ComputerUseJournal journal) {
         this.computerUsePort = computerUsePort;
+        this.journal = journal;
+        restoreState();
+    }
+
+    /**
+     * Stellt Sessions und offene Befehle aus dem dauerhaften Journal wieder her (P4-44).
+     */
+    private void restoreState() {
+        if (journal == null) {
+            return;
+        }
+        for (ComputerUseSession session : journal.loadSessions()) {
+            sessions.put(session.id(), session);
+        }
+        for (ComputerUseCommand command : journal.loadOpenCommands()) {
+            commandsById.put(command.id(), command);
+            if (command.status() == ComputerUseCommand.Status.PENDING) {
+                commandQueues.computeIfAbsent(command.sessionId(), k -> new ArrayList<>()).add(command);
+            }
+        }
     }
 
     /* ---------- Sessions ---------- */
@@ -55,6 +83,9 @@ public class ComputerUseService {
                 ComputerUseSession.State.IDLE, null, null, null,
                 Instant.now(), null);
         sessions.put(session.id(), session);
+        if (journal != null) {
+            journal.saveSession(session);
+        }
         log.info("Computer-Use-Session erstellt: {} (contextId={})", session.id(), contextId);
         return session;
     }
@@ -164,6 +195,9 @@ public class ComputerUseService {
         ComputerUseCommand sent = command.withStatus(ComputerUseCommand.Status.SENT);
         commandsById.put(sent.id(), sent);
         commandQueues.put(sessionId, queue);
+        if (journal != null) {
+            journal.markSent(sent.id());
+        }
         log.debug("Befehl poped für Session {}: {}", sessionId, command.id());
         return sent;
     }
@@ -173,6 +207,9 @@ public class ComputerUseService {
      */
     public ComputerUseCommand receiveResult(String commandId, ComputerUseCommand.Status status, String result) {
         ComputerUseCommand known = commandsById.get(commandId);
+        if (known == null && journal != null) {
+            known = journal.findCommand(commandId).orElse(null);
+        }
         if (known == null) {
             throw new IllegalArgumentException("Befehl nicht gefunden: " + commandId);
         }
@@ -188,8 +225,22 @@ public class ComputerUseService {
                 }
             }
         }
+        if (journal != null) {
+            journal.updateResult(commandId, status, result);
+        }
         log.debug("Befehl-Ergebnis empfangen: {} -> {} {}", commandId, status, result);
         return updated;
+    }
+
+    /**
+     * Liefert einen bekannten Befehl samt gespeichertem Ergebnis (auch nach Neustart).
+     */
+    public ComputerUseCommand getCommand(String commandId) {
+        ComputerUseCommand known = commandsById.get(commandId);
+        if (known != null) {
+            return known;
+        }
+        return journal == null ? null : journal.findCommand(commandId).orElse(null);
     }
 
     /**
@@ -212,6 +263,7 @@ public class ComputerUseService {
         ComputerUseSession session = requireSession(sessionId);
         ComputerUseSession updated = session.withActor(nextActor);
         sessions.put(sessionId, updated);
+        saveSession(updated);
         log.info("Actor gewechselt bei Session {}: {}", sessionId, nextActor);
         return updated;
     }
@@ -229,6 +281,7 @@ public class ComputerUseService {
         }
         ComputerUseSession updated = session.withInterruption();
         sessions.put(sessionId, updated);
+        saveSession(updated);
         log.info("Interruption bei Session {} (Anzahl bisher unbekannt)", sessionId);
         return updated;
     }
@@ -245,6 +298,7 @@ public class ComputerUseService {
                 ComputerUseSession.State.IDLE, "user", session.screenWidth(),
                 session.screenHeight(), session.createdAt(), session.endedAt());
         sessions.put(sessionId, updated);
+        saveSession(updated);
         log.info("Interruption-Recovery bei Session {}: wieder IDLE", sessionId);
         return updated;
     }
@@ -258,6 +312,7 @@ public class ComputerUseService {
         ComputerUseSession session = requireSession(sessionId);
         ComputerUseSession updated = session.withCompleted();
         sessions.put(sessionId, updated);
+        saveSession(updated);
         return updated;
     }
 
@@ -268,6 +323,7 @@ public class ComputerUseService {
         ComputerUseSession session = requireSession(sessionId);
         ComputerUseSession updated = session.withFailed();
         sessions.put(sessionId, updated);
+        saveSession(updated);
         return updated;
     }
 
@@ -283,8 +339,17 @@ public class ComputerUseService {
     private ComputerUseCommand enqueueCommand(ComputerUseCommand command) {
         commandQueues.computeIfAbsent(command.sessionId(), k -> new ArrayList<>()).add(command);
         commandsById.put(command.id(), command);
+        if (journal != null) {
+            journal.enqueue(command);
+        }
         log.debug("Befehl enqueued für Session {}: {}", command.sessionId(), command.action());
         return command;
+    }
+
+    private void saveSession(ComputerUseSession session) {
+        if (journal != null) {
+            journal.saveSession(session);
+        }
     }
 
     private ComputerUseSession requireSession(String sessionId) {

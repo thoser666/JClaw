@@ -180,6 +180,25 @@ class ComputerUseControllerTest {
     }
 
     @Test
+    void getCommandReturnsStoredResult() throws Exception {
+        ComputerUseService service = mock(ComputerUseService.class);
+        ComputerUseCommand cmd = new ComputerUseCommand("c1", "s1", "click", 1, 2, null, null, null,
+                ComputerUseCommand.Status.COMPLETED, "clicked", Instant.now());
+        when(service.getCommand("c1")).thenReturn(cmd);
+        mvc(service).perform(get("/api/v1/computer-use/commands/c1"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.result").value("clicked"));
+    }
+
+    @Test
+    void getCommandNotFound() throws Exception {
+        ComputerUseService service = mock(ComputerUseService.class);
+        when(service.getCommand("nope")).thenReturn(null);
+        mvc(service).perform(get("/api/v1/computer-use/commands/nope"))
+                .andExpect(status().isNotFound());
+    }
+
+    @Test
     void receiveResult() throws Exception {
         ComputerUseService service = mock(ComputerUseService.class);
         mvc(service).perform(post("/api/v1/computer-use/commands/c1/result")
