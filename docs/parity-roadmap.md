@@ -1,8 +1,10 @@
 # JClaw → OpenClaw-Parität: Roadmap
 
-Stand: 2026-12-22 · Basis: `docs/openclaw-compat.md` (Formatanalyse) · Referenz-Version: OpenClaw **2026.12.17** (zuletzt geprüft laut `.github/state/openclaw-last-checked.txt`) · Ziel: **100 % Parität** zu OpenClaw.
+Stand: 2027-01-01 · Basis: `docs/openclaw-compat.md` (Formatanalyse) · Referenz-Version: OpenClaw **2026.12.25** (zuletzt geprüft laut `.github/state/openclaw-last-checked.txt`) · Ziel: **100 % Parität** zu OpenClaw.
 
 > **Triage #39 (2026-12-22):** `2026.12.18` existiert nur als Beta (`v2026.12.18-beta.1` bis `-beta.3`). Geprüft wurde die stabile Linie von `2026.12.7` bis `2026.12.17`; die neuen Funktionen stehen als P4-18 bis P4-34 in Thema J.
+
+> **Triage #68 (2027-01-01):** Der Monitor hat `2026.12.24` am 2026-12-28 fälschlich als stabile Version gemeldet, weil Beta-Tags (`v2026.12.24-beta.1` bis `-beta.3`) als stabil gezählt wurden. Die Beta-Erkennung ist korrigiert (API-Flags `prerelease`/`draft` und Tag-Suffixe). Inzwischen sind `2026.12.24` und `2026.12.25` stabil erschienen. Die Funktionen aus `2026.12.18` bis `2026.12.25` sind noch nicht als P-Items erfasst; diese Triage steht aus.
 
 > **Automatischer Versions-Monitor:** Seit 2026-09-04 überwacht der GitHub-Workflow `.github/workflows/openclaw-monitor.yml` wöchentlich neue OpenClaw-Versionen und Community-Feature-Requests und legt bei Neuigkeiten ein Triage-Issue an (Release-/Community-Scan + Vision-Checkliste). Die zuletzt geprüfte Version liegt in `.github/state/openclaw-last-checked.txt`. Die manuelle "Referenz-Version"-Zeile oben wird über diesen Check aktuell gehalten (der erste Lauf erkennt z. B. die seit August neuere OpenClaw-Linie **2026.9.x**).
 

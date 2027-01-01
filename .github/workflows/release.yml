@@ -1,7 +1,8 @@
 name: "Release"
 
 # Erstellt bei jedem Tag-Push (v0.1.0-alpha.1, v0.1.0-beta.1, v0.1.0-rc.1, v0.1.0, ...)
-# automatisch ein GitHub Release mit generiertem Changelog und Jar-Asset.
+# automatisch ein GitHub Release mit generiertem Changelog, Jar-Asset,
+# Setup-Skripten fuer die Tag-Version und Pruefsummen.
 on:
   push:
     tags:
@@ -25,7 +26,7 @@ jobs:
         distribution: 'temurin'
         cache: 'maven'
 
-    # FÃ¼hrt Tests aus und baut das ausfÃ¼hrbare Boot-Jar (bricht bei Fehlern ab)
+    # Fuehrt Tests aus und baut das ausfuehrbare Boot-Jar (bricht bei Fehlern ab)
     - name: Build with Maven
       run: ./mvnw -B verify
 
@@ -40,10 +41,41 @@ jobs:
         jar=$(ls target/jclaw-*.jar | grep -v '\.original$' | head -n 1)
         cp "$jar" "target/jclaw-${{ steps.version.outputs.version }}.jar"
 
+    # Setup-Skripte mit der Tag-Version als Standard und SHA256SUMS erzeugen
+    - name: Render setup assets
+      run: bash .github/scripts/render-setup-release.sh "${{ steps.version.outputs.version }}" dist/release
+
     - name: Create GitHub Release
       uses: softprops/action-gh-release@v3
       with:
-        files: target/jclaw-${{ steps.version.outputs.version }}.jar
+        files: |
+          target/jclaw-${{ steps.version.outputs.version }}.jar
+          dist/release/setup.sh
+          dist/release/setup.ps1
+          dist/release/SHA256SUMS
+        fail_on_unmatched_files: true
+        body: |
+          ## Setup-Assets
+
+          Dieses Release enthaelt `jclaw-${{ steps.version.outputs.version }}.jar`, `setup.sh`, `setup.ps1` und `SHA256SUMS`.
+
+          Die Setup-Skripte verwenden `${{ steps.version.outputs.version }}` fest als Standard-Image-Tag.
+
+          **Linux/macOS**
+
+          ```bash
+          sha256sum -c SHA256SUMS        # Linux
+          shasum -a 256 -c SHA256SUMS    # macOS
+          ./setup.sh
+          ```
+
+          **Windows (PowerShell)**
+
+          ```powershell
+          powershell -ExecutionPolicy Bypass -File .\setup.ps1
+          ```
+
+          Windows blockiert heruntergeladene PowerShell-Skripte standardmaessig. `-ExecutionPolicy Bypass` gilt nur fuer diesen Aufruf. Falls Windows die Downloads markiert hat, vorher `Unblock-File .\setup.ps1` ausfuehren.
         generate_release_notes: true
         draft: false
         # alpha/beta/rc-Releasekandidaten als Pre-Release markieren

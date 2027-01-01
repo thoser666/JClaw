@@ -1,0 +1,47 @@
+name: "Setup-Skripte"
+
+# Testet setup.sh und setup.ps1 unter Linux, macOS und Windows:
+# Syntax, Hilfe, Parameterpruefung und Doctor-Check (mit lokalem Mock-Server).
+on:
+  push:
+    branches: [ "master", "develop" ]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: setup-scripts-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  setup-scripts:
+    name: Setup-Skripte (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ ubuntu-latest, macos-latest, windows-latest ]
+
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@v5
+
+    - name: Test Release-Assets
+      shell: bash
+      run: bash .github/scripts/test-release-assets.sh
+
+    - name: Test setup.sh
+      shell: bash
+      run: bash .github/scripts/test-setup-sh.sh
+
+    - name: Test setup.ps1 (PowerShell)
+      shell: pwsh
+      run: pwsh -NoProfile -File .github/scripts/test-setup-ps1.ps1
+
+    - name: Test setup.ps1 (Windows PowerShell 5.1)
+      if: runner.os == 'Windows'
+      shell: powershell
+      run: powershell -NoProfile -ExecutionPolicy Bypass -File .github/scripts/test-setup-ps1.ps1

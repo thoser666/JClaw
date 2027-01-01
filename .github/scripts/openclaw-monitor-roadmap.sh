@@ -34,11 +34,18 @@ die() { echo "❌ $*" >&2; exit 1; }
 info() { echo "ℹ️  $*"; }
 ok()   { echo "✅ $*"; }
 
-# Extrahiert den stabilen numerischen Versionskern (YYYY.M.P) aus einem Tag-Namen.
+# Extrahiert den stabilen Versionskern (YYYY.M.P) aus einem Tag-Namen.
+# Beispiele: "v2026.8.2" -> 2026.8.2 | "2026.7.1-1" -> 2026.7.1
+# Pre-Release-Tags (z. B. "2026.8.1-beta.2") und Nicht-Versions-Tags liefern einen leeren Wert.
 stable_core() {
-  local tag="$1"
-  tag="${tag#v}"
-  sed -E 's/^([0-9]+\.[0-9]+\.[0-9]+).*/\1/' <<<"$tag"
+  local tag="${1#v}"
+  case "$tag" in
+    *-alpha*|*-beta*|*-rc*) return 0 ;;
+    *) : ;;
+  esac
+  if [[ "$tag" =~ ^([0-9]+\.[0-9]+\.[0-9]+) ]]; then
+    printf '%s\n' "${BASH_REMATCH[1]}"
+  fi
 }
 
 # Vergleicht zwei Versionen a b: gibt 0 (true) aus, wenn a > b.
@@ -57,14 +64,15 @@ info "Zuletzt geprüfte OpenClaw-Version: '${LAST_CHECKED:-<keine>}'"
 
 # ---------------------------------------------------------------- Releases abrufen
 info "Rufe Releases von $UPSTREAM ab..."
-RELEASES_JSON="$(gh api "repos/$UPSTREAM/releases?per_page=10" 2>/dev/null)" || die "Release-API fehlgeschlagen"
+RELEASES_JSON="$(gh api "repos/$UPSTREAM/releases?per_page=25" 2>/dev/null)" || die "Release-API fehlgeschlagen"
 
 LATEST_STABLE=""
-mapfile -t TAGS < <(jq -r '.[] | .tag_name' <<<"$RELEASES_JSON")
+# Draft- und Pre-Release-Flags der API beachten; Tag-Suffixe prueft zusaetzlich stable_core().
+mapfile -t TAGS < <(jq -r '.[] | select(.draft | not) | select(.prerelease | not) | .tag_name' <<<"$RELEASES_JSON")
 for tag in "${TAGS[@]}"; do
   core=$(stable_core "$tag")
-  if [ -z "$core" ] || [ "$core" = "$tag" ]; then
-    continue
+  if [[ -z "$core" ]]; then
+    continue  # Pre-Release oder kein YYYY.M.P-Muster → ignorieren
   fi
   if [ -z "$LATEST_STABLE" ] || version_gt "$core" "$LATEST_STABLE"; then
     LATEST_STABLE="$core"
@@ -144,7 +152,7 @@ if [ -n "$NEW_FEATURES" ] || [ -n "$COMMUNITY_FEATURES" ]; then
   MAX_ID=0
   if [ -f "$ROADMAP_FILE" ]; then
     while IFS= read -r rline; do
-      if [[ "$rline" =~ \| (P4-[0-9]+) \| ]]; then
+      if [[ "$rline" =~ ^\|[[:space:]]+(P4-[0-9]+)[[:space:]]+\| ]]; then
         idnum="${BASH_REMATCH[1]#P4-}"
         if [ "$idnum" -gt "$MAX_ID" ] 2>/dev/null; then
           MAX_ID="$idnum"
