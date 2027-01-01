@@ -131,6 +131,9 @@ start_mock() {
         sleep 0.05
         i=$((i + 1))
     done
+    echo "DEBUG ready=${ready_file} log=${log_file} pid=${MOCK_PID}" >&2
+    ps -p "${MOCK_PID}" -o pid,stat,command >&2 2>&1 || true
+    ls -l "${ready_file}" "${log_file}" >&2 2>&1 || true
     if [[ -s "${log_file}" ]]; then
         echo "Mock-Ausgabe:" >&2
         cat "${log_file}" >&2
