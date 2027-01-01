@@ -11,6 +11,16 @@ Beantwortet die Endpunkte, die der Doctor-Check abfragt:
 import argparse
 import json
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from socketserver import TCPServer
+
+
+class LocalHTTPServer(HTTPServer):
+    """HTTPServer nur fuer 127.0.0.1, ohne reverse DNS beim Binden."""
+
+    def server_bind(self):
+        TCPServer.server_bind(self)
+        self.server_name = "127.0.0.1"
+        self.server_port = self.server_address[1]
 
 
 def main():
@@ -72,7 +82,7 @@ def main():
             self.wfile.write(body)
 
     # Lokaler Test-Mock: HTTP ist hier gewollt, nur an 127.0.0.1 gebunden.
-    server = HTTPServer(("127.0.0.1", args.port), Handler)  # NOSONAR
+    server = LocalHTTPServer(("127.0.0.1", args.port), Handler)  # NOSONAR
     if args.ready_file:
         # Pfad kommt nur aus dem lokalen Testskript, nicht aus Modell-Eingaben.
         with open(args.ready_file, "w", encoding="utf-8") as ready:  # NOSONAR

@@ -118,7 +118,7 @@ start_mock() {
     "${PYTHON}" .github/scripts/mock-jclaw.py --port 0 --ready-file "${ready_file}" "$@" >"${log_file}" 2>&1 &
     MOCK_PID=$!
     local i=0
-    while [[ "${i}" -lt 200 ]]; do
+    while [[ "${i}" -lt 100 ]]; do
         if [[ -s "${ready_file}" ]]; then
             MOCK_PORT="$(cat "${ready_file}")"
             rm -f "${log_file}"
@@ -128,12 +128,9 @@ start_mock() {
         if ! kill -0 "${MOCK_PID}" 2>/dev/null; then
             break
         fi
-        sleep 0.05
+        sleep 0.1
         i=$((i + 1))
     done
-    echo "DEBUG ready=${ready_file} log=${log_file} pid=${MOCK_PID}" >&2
-    ps -p "${MOCK_PID}" -o pid,stat,command >&2 2>&1 || true
-    ls -l "${ready_file}" "${log_file}" >&2 2>&1 || true
     if [[ -s "${log_file}" ]]; then
         echo "Mock-Ausgabe:" >&2
         cat "${log_file}" >&2
