@@ -46,4 +46,4 @@ jobs:
             -Dsonar.projectKey=thoser666_JClaw \
             -Dsonar.organization=thoser666 \
             -Dsonar.coverage.jacoco.xmlReportPaths=target/site/jacoco/jacoco.xml \
-            -Dsonar.exclusions=setup.sh,setup.ps1,.github/**
+            -Dsonar.coverage.exclusions=setup.sh,setup.ps1,.github/scripts/**
