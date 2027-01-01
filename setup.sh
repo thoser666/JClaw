@@ -92,19 +92,15 @@ if [ -z "${OLLAMA_URL}" ] || [ -z "${MODEL}" ]; then
     usage_error "Ollama-URL und Modell duerfen nicht leer sein."
 fi
 
-# Der Container erreicht Host-Loopback nicht; dort gilt host.docker.internal.
-container_ollama_url() {
-    printf '%s\n' "$1" | sed -E 's#^http://(localhost|127\.0\.0\.1|\[::1\])([:/]|$)#http://host.docker.internal\2#'
-}
-
 IMAGE="${IMAGE_REPO}:${VERSION}"
 BASE_URL="http://127.0.0.1:${HOST_PORT}"
 HEALTH_URL="${BASE_URL}/api/v1/gateway/health"
-CONTAINER_OLLAMA_URL="$(container_ollama_url "${OLLAMA_URL}")"
-EXTRA_RUN_ARGS=""
+# Der Container erreicht Host-Loopback nicht; dort gilt host.docker.internal.
+CONTAINER_OLLAMA_URL="$(printf '%s\n' "${OLLAMA_URL}" | sed -E 's#^http://(localhost|127\.0\.0\.1|\[::1\])([:/]|$)#http://host.docker.internal\2#')"
+USES_HOST_GATEWAY=false
 case "${CONTAINER_OLLAMA_URL}" in
     http://host.docker.internal|http://host.docker.internal[:/]*)
-        EXTRA_RUN_ARGS="--add-host host.docker.internal:host-gateway" ;;
+        USES_HOST_GATEWAY=true ;;
 esac
 
 http_get() {
@@ -126,7 +122,7 @@ http_status() {
 http_body_any() {
     if command -v curl >/dev/null 2>&1; then
         curl -s --max-time 3 "$1" 2>/dev/null || true
-    elif wget --help 2>&1 | grep -q -- '--content-on-error'; then
+    elif wget --help 2>&1 | grep -F -- '--content-on-error' >/dev/null; then
         wget -qO- --timeout=3 --tries=1 --content-on-error "$1" 2>/dev/null || true
     else
         wget -qO- --timeout=3 --tries=1 "$1" 2>/dev/null || true
@@ -219,11 +215,9 @@ run_doctor() {
             ready_body="$(http_body_any "${BASE_URL}/api/v1/gateway/ready")"
             if printf '%s' "${ready_body}" | grep -Eq '"model"[[:space:]]*:[[:space:]]*\{[^}]*"status"[[:space:]]*:[[:space:]]*"DOWN"'; then
                 doctor_hint "Der Container erreicht Ollama oder das Modell nicht. Der Container nutzt ${CONTAINER_OLLAMA_URL}; der Doctor prueft den Host unter ${OLLAMA_URL}."
-                case "${CONTAINER_OLLAMA_URL}" in
-                    http://host.docker.internal|http://host.docker.internal[:/]*)
-                        doctor_hint "Auf Linux muss Ollama aus dem Container erreichbar sein: OLLAMA_HOST=0.0.0.0:11434 setzen und Ollama neu starten. Unter Docker Desktop reicht die Standardbindung."
-                        ;;
-                esac
+                if [ "${USES_HOST_GATEWAY}" = true ]; then
+                    doctor_hint "Auf Linux muss Ollama aus dem Container erreichbar sein: OLLAMA_HOST=0.0.0.0:11434 setzen und Ollama neu starten. Unter Docker Desktop reicht die Standardbindung."
+                fi
                 doctor_hint "Laeuft der Container noch ohne SPRING_AI_OLLAMA_BASE_URL, mit ./setup.sh neu starten. Angaben unter ${BASE_URL}/api/v1/gateway/ready."
             elif printf '%s' "${ready_body}" | grep -Eq '"database"[[:space:]]*:[[:space:]]*\{[^}]*"status"[[:space:]]*:[[:space:]]*"DOWN"'; then
                 doctor_hint "Der Container erreicht die Datenbank nicht; Angaben unter ${BASE_URL}/api/v1/gateway/ready."
@@ -260,14 +254,17 @@ if docker container inspect "${CONTAINER_NAME}" >/dev/null 2>&1; then
 fi
 
 echo "Starte Container ${CONTAINER_NAME} auf ${BASE_URL} (Ollama im Container: ${CONTAINER_OLLAMA_URL}) ..."
-docker run -d \
-    --name "${CONTAINER_NAME}" \
-    --restart unless-stopped \
-    ${EXTRA_RUN_ARGS} \
-    -p "127.0.0.1:${HOST_PORT}:8080" \
-    -v "${VOLUME_NAME}:/app/data" \
-    -e "SPRING_AI_OLLAMA_BASE_URL=${CONTAINER_OLLAMA_URL}" \
-    "${IMAGE}" >/dev/null || fail "Container ${CONTAINER_NAME} konnte nicht gestartet werden."
+RUN_ARGS=(-d --name "${CONTAINER_NAME}" --restart unless-stopped)
+if [ "${USES_HOST_GATEWAY}" = true ]; then
+    RUN_ARGS+=(--add-host "host.docker.internal:host-gateway")
+fi
+RUN_ARGS+=(
+    -p "127.0.0.1:${HOST_PORT}:8080"
+    -v "${VOLUME_NAME}:/app/data"
+    -e "SPRING_AI_OLLAMA_BASE_URL=${CONTAINER_OLLAMA_URL}"
+    "${IMAGE}"
+)
+docker run "${RUN_ARGS[@]}" >/dev/null || fail "Container ${CONTAINER_NAME} konnte nicht gestartet werden."
 
 cleanup_failed() {
     docker rm -f "${CONTAINER_NAME}" >/dev/null 2>&1 || true

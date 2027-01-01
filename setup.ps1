@@ -56,17 +56,6 @@ function Get-HttpBodyAny([string]$Url) {
         if ($null -ne $_.ErrorDetails -and -not [string]::IsNullOrEmpty($_.ErrorDetails.Message)) {
             return $_.ErrorDetails.Message
         }
-        $response = $_.Exception.Response
-        if ($response -is [System.Net.HttpWebResponse]) {
-            try {
-                $reader = New-Object System.IO.StreamReader($response.GetResponseStream())
-                $body = $reader.ReadToEnd()
-                $reader.Close()
-                return $body
-            } catch {
-                return $null
-            }
-        }
         return $null
     }
 }
@@ -101,11 +90,6 @@ function Write-Check([string]$Level, [string]$Message) {
 
 function Write-Hint([string]$Message) {
     Write-Host "       Hinweis: $Message"
-}
-
-# Der Container erreicht Host-Loopback nicht; dort gilt host.docker.internal.
-function Convert-ToContainerOllamaUrl([string]$Url) {
-    return ($Url -replace '^http://(localhost|127\.0\.0\.1|\[::1\])(?=[:/]|$)', 'http://host.docker.internal')
 }
 
 function Show-Doctor {
@@ -184,7 +168,7 @@ function Show-Doctor {
             $readyBody = Get-HttpBodyAny "$baseUrl/api/v1/gateway/ready"
             if ($null -ne $readyBody -and $readyBody -match '"model"\s*:\s*\{[^}]*"status"\s*:\s*"DOWN"') {
                 Write-Hint "Der Container erreicht Ollama oder das Modell nicht. Der Container nutzt $containerOllamaUrl; der Doctor prueft den Host unter $OllamaUrl."
-                if ($containerOllamaUrl -match '^http://host\.docker\.internal([:/]|$)') {
+                if ($usesHostGateway) {
                     Write-Hint "Auf Linux muss Ollama aus dem Container erreichbar sein: OLLAMA_HOST=0.0.0.0:11434 setzen und Ollama neu starten. Unter Docker Desktop reicht die Standardbindung."
                 }
                 Write-Hint "Laeuft der Container noch ohne SPRING_AI_OLLAMA_BASE_URL, mit .\setup.ps1 neu starten. Angaben unter $baseUrl/api/v1/gateway/ready."
@@ -232,7 +216,9 @@ if ($Volume -notmatch '^[a-zA-Z0-9][a-zA-Z0-9_.-]*$') {
     Exit-WithError "-Volume enthaelt ungueltige Zeichen." 2
 }
 
-$containerOllamaUrl = Convert-ToContainerOllamaUrl $OllamaUrl
+# Der Container erreicht Host-Loopback nicht; dort gilt host.docker.internal.
+$containerOllamaUrl = $OllamaUrl -replace '^http://(localhost|127\.0\.0\.1|\[::1\])(?=[:/]|$)', 'http://host.docker.internal'
+$usesHostGateway = $containerOllamaUrl -match '^http://host\.docker\.internal([:/]|$)'
 
 if ($Doctor) {
     Show-Doctor
@@ -271,7 +257,7 @@ $runArgs = @(
     "--name", $Name,
     "--restart", "unless-stopped"
 )
-if ($containerOllamaUrl -match '^http://host\.docker\.internal([:/]|$)') {
+if ($usesHostGateway) {
     $runArgs += @("--add-host", "host.docker.internal:host-gateway")
 }
 $runArgs += @(

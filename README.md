@@ -78,7 +78,7 @@ Für einen Start aus dem Release-Image gibt es zwei Startdateien. Sie brauchen D
 .\setup.ps1
 ```
 
-Die Skripte laden `ghcr.io/thoser666/jclaw:0.1.0-rc.1`, entfernen einen vorhandenen Container `jclaw` (das Daten-Volume `jclaw-data` bleibt erhalten), starten den Container auf `127.0.0.1:8080` und warten auf `GET /api/v1/gateway/health` mit Status `UP`. Schlägt der Start fehl, zeigen sie die Container-Logs und entfernen den Container. Für Ollama setzen sie im Container `SPRING_AI_OLLAMA_BASE_URL`: Eine Loopback-Adresse (`http://127.0.0.1:11434` oder `http://localhost:11434`) wird zu `http://host.docker.internal:<Port>` umgeschrieben, dazu kommt `--add-host host.docker.internal:host-gateway`; andere URLs gehen unverändert an den Container. Auf Linux muss Ollama dafür aus dem Container erreichbar sein (z. B. `OLLAMA_HOST=0.0.0.0:11434`, dann Ollama neu starten); unter Docker Desktop reicht die Standardbindung.
+Die Skripte laden `ghcr.io/thoser666/jclaw:0.1.0-rc.1`, entfernen einen vorhandenen Container `jclaw` (das Daten-Volume `jclaw-data` bleibt erhalten), starten den Container auf `127.0.0.1:8080` und warten auf `GET /api/v1/gateway/health` mit Status `UP`. Schlägt der Start fehl, zeigen sie die Container-Logs und entfernen den Container. Für Ollama setzen sie im Container `SPRING_AI_OLLAMA_BASE_URL`: Eine Loopback-Adresse (`localhost`, `127.0.0.1` oder `[::1]`) wird zu `http://host.docker.internal:<Port>`; dazu kommt `--add-host host.docker.internal:host-gateway`. Andere URLs gehen unverändert an den Container. Auf Linux muss Ollama aus dem Container erreichbar sein (z. B. `OLLAMA_HOST=0.0.0.0:11434` setzen und Ollama neu starten); unter Docker Desktop reicht die Standardbindung.
 
 Optionen: `--version`/`-Version`, `--port`/`-Port`, `--name`/`-Name`, `--volume`/`-Volume`, `--timeout`/`-TimeoutSeconds`; Hilfe mit `./setup.sh --help` oder `.\setup.ps1 -Help`. Beispiel: `./setup.sh --version 0.1.0`.
 
@@ -92,7 +92,7 @@ Der Doctor-Check prüft vor dem Start oder bei Problemen Docker, Port, Ollama, M
 .\setup.ps1 -Doctor
 ```
 
-Ollama-URL und Modell setzt man mit `--ollama-url`/`-OllamaUrl` und `--model`/`-Model` (Standard: `http://127.0.0.1:11434` und `qwen3:8b`); in `setup.sh` gehen auch `JCLAW_OLLAMA_URL` und `JCLAW_MODEL`. Die Ollama-URL gilt für den Doctor (Sicht des Hosts) und für den Container (umgeschriebene URL, siehe oben). Läuft JClaw auf dem Port, prüft der Doctor auch die Auth-Einstellung und die Readiness des Containers. Meldet der Doctor Readiness DOWN wegen des Modells, nennt er die Container-Ollama-URL, den Hinweis auf die Linux-Bindung und den Neustart mit den Setup-Skripten.
+Ollama-URL und Modell setzt man mit `--ollama-url`/`-OllamaUrl` und `--model`/`-Model` (Standard: `http://127.0.0.1:11434` und `qwen3:8b`); in `setup.sh` gehen auch `JCLAW_OLLAMA_URL` und `JCLAW_MODEL`. Die Ollama-URL gilt für den Doctor (Sicht des Hosts) und für den Container (umgeschriebene URL, siehe oben), das Modell nur für den Doctor. Läuft JClaw auf dem Port, prüft der Doctor auch Auth und Readiness. Bei Readiness DOWN wegen des Modells nennt er die Container-Ollama-URL und den Neustart mit den Setup-Skripten; bei einer Loopback-URL zusätzlich den Hinweis auf die Linux-Bindung.
 
 ## Dokumentation
 
