@@ -41,6 +41,7 @@ stable_core() {
   local tag="${1#v}"
   case "$tag" in
     *-alpha*|*-beta*|*-rc*) return 0 ;;
+    *) : ;;
   esac
   if [[ "$tag" =~ ^([0-9]+\.[0-9]+\.[0-9]+) ]]; then
     printf '%s\n' "${BASH_REMATCH[1]}"
@@ -70,7 +71,7 @@ LATEST_STABLE=""
 mapfile -t TAGS < <(jq -r '.[] | select(.draft | not) | select(.prerelease | not) | .tag_name' <<<"$RELEASES_JSON")
 for tag in "${TAGS[@]}"; do
   core=$(stable_core "$tag")
-  if [ -z "$core" ]; then
+  if [[ -z "$core" ]]; then
     continue  # Pre-Release oder kein YYYY.M.P-Muster → ignorieren
   fi
   if [ -z "$LATEST_STABLE" ] || version_gt "$core" "$LATEST_STABLE"; then

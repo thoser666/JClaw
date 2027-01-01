@@ -11,7 +11,7 @@ MOCK_PID=""
 MOCK_PORT=""
 
 stop_mock() {
-    if [ -n "${MOCK_PID}" ]; then
+    if [[ -n "${MOCK_PID}" ]]; then
         kill "${MOCK_PID}" 2>/dev/null || true
         wait "${MOCK_PID}" 2>/dev/null || true
         MOCK_PID=""
@@ -28,39 +28,46 @@ run_setup() {
 }
 
 expect_rc() {
-    if [ "${RC}" -eq "$1" ]; then
-        pass "$2"
+    local expected="$1"
+    local name="$2"
+    if [[ "${RC}" -eq "${expected}" ]]; then
+        pass "${name}"
     else
-        fail_test "$2: Exit-Code ${RC}, erwartet $1"
+        fail_test "${name}: Exit-Code ${RC}, erwartet ${expected}"
         printf '%s\n' "${OUTPUT}" >&2
     fi
 }
 
 expect_output() {
-    if printf '%s' "${OUTPUT}" | grep -Fq -- "$1"; then
-        pass "$2"
+    local needle="$1"
+    local name="$2"
+    if printf '%s' "${OUTPUT}" | grep -Fq -- "${needle}"; then
+        pass "${name}"
     else
-        fail_test "$2: Ausgabe enthaelt nicht '$1'"
+        fail_test "${name}: Ausgabe enthaelt nicht '${needle}'"
         printf '%s\n' "${OUTPUT}" >&2
     fi
 }
 
 expect_log() {
-    if grep -Fq -- "$1" "${DOCKER_LOG}"; then
-        pass "$2"
+    local needle="$1"
+    local name="$2"
+    if grep -Fq -- "${needle}" "${DOCKER_LOG}"; then
+        pass "${name}"
     else
-        fail_test "$2: Docker-Aufruf enthaelt nicht '$1'"
+        fail_test "${name}: Docker-Aufruf enthaelt nicht '${needle}'"
         cat "${DOCKER_LOG}" >&2
     fi
 }
 
 port_in_use() {
-    (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null
+    local port="$1"
+    (exec 3<>"/dev/tcp/127.0.0.1/${port}") 2>/dev/null
 }
 
 find_free_port() {
     local port=18081
-    while [ "${port}" -lt 18150 ]; do
+    while [[ "${port}" -lt 18150 ]]; do
         if ! port_in_use "${port}"; then
             echo "${port}"
             return 0
@@ -86,7 +93,7 @@ start_mock() {
     "${PYTHON}" .github/scripts/mock-jclaw.py --port "${MOCK_PORT}" "$@" >/dev/null 2>&1 &
     MOCK_PID=$!
     local i=0
-    while [ "${i}" -lt 100 ]; do
+    while [[ "${i}" -lt 100 ]]; do
         if port_in_use "${MOCK_PORT}"; then
             return 0
         fi
@@ -123,7 +130,7 @@ expect_rc 2 "Unbekannte Option wird abgelehnt"
 # --- Doctor ohne Ollama: Port frei, Ollama nicht erreichbar
 FREE_PORT="$(find_free_port)"
 CLOSED_PORT="$(find_free_port)"
-while [ "${CLOSED_PORT}" = "${FREE_PORT}" ]; do
+while [[ "${CLOSED_PORT}" == "${FREE_PORT}" ]]; do
     CLOSED_PORT=$((CLOSED_PORT + 1))
 done
 
@@ -136,7 +143,7 @@ expect_output "[WARN] Auth: nicht pruefbar" "Doctor meldet nicht pruefbare Auth"
 
 # --- Doctor mit Mock-Server
 PYTHON="$(find_python || true)"
-if [ -z "${PYTHON}" ]; then
+if [[ -z "${PYTHON}" ]]; then
     echo "SKIP: Python nicht gefunden; Doctor-Tests mit Mock-Server uebersprungen."
 else
     MOCK_PORT="$(find_free_port)"
@@ -199,8 +206,8 @@ expect_log "-e SPRING_AI_OLLAMA_BASE_URL=http://host.docker.internal:11434" "Set
 expect_log "--add-host host.docker.internal:host-gateway" "Setup setzt host-gateway fuer Loopback"
 
 : > "${DOCKER_LOG}"
-run_setup env DOCKER_LOG="${DOCKER_LOG}" PATH="${FAKE_DIR}:${PATH}" ./setup.sh --port "${FAKE_PORT}" --name jclaw-fake-test --volume jclaw-fake-vol --timeout 1 --ollama-url "http://10.1.2.3:11434"
-expect_log "-e SPRING_AI_OLLAMA_BASE_URL=http://10.1.2.3:11434" "Setup reicht andere Ollama-URL unveraendert durch"
+run_setup env DOCKER_LOG="${DOCKER_LOG}" PATH="${FAKE_DIR}:${PATH}" ./setup.sh --port "${FAKE_PORT}" --name jclaw-fake-test --volume jclaw-fake-vol --timeout 1 --ollama-url "http://10.1.2.3:11434" # NOSONAR: Testdaten, kein echter Netzaufruf
+expect_log "-e SPRING_AI_OLLAMA_BASE_URL=http://10.1.2.3:11434" "Setup reicht andere Ollama-URL unveraendert durch" # NOSONAR: Testdaten, kein echter Netzaufruf
 if grep -Fq -- "--add-host" "${DOCKER_LOG}"; then
     fail_test "Setup setzt kein --add-host fuer andere Ollama-URL"
     cat "${DOCKER_LOG}" >&2
@@ -210,7 +217,7 @@ fi
 rm -rf "${FAKE_DIR}"
 
 echo
-if [ "${FAILURES}" -gt 0 ]; then
+if [[ "${FAILURES}" -gt 0 ]]; then
     echo "${FAILURES} Test(s) fehlgeschlagen."
     exit 1
 fi

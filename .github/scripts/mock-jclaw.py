@@ -23,7 +23,7 @@ def main():
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *unused):
-            pass
+            """Access-Logs des lokalen Test-Mocks unterdruecken."""
 
         def do_GET(self):
             path = self.path.split("?", 1)[0]
@@ -70,7 +70,7 @@ def main():
             self.end_headers()
             self.wfile.write(body)
 
-    HTTPServer(("127.0.0.1", args.port), Handler).serve_forever()
+    HTTPServer(("127.0.0.1", args.port), Handler).serve_forever()  # NOSONAR: lokaler Test-Mock, nur an 127.0.0.1 gebunden
 
 
 if __name__ == "__main__":

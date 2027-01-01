@@ -42,6 +42,9 @@ jobs:
             echo "::warning::SONAR_TOKEN nicht gesetzt - SonarCloud-Analyse uebersprungen."
             exit 0
           fi
+          # Shell-/PowerShell-/Python-Skripte werden analysiert, aber nicht von
+          # JaCoCo erfasst. Deshalb nur von der Coverage-Wertung ausnehmen;
+          # sonar.exclusions bleibt leer, damit die Quality-Gate-Regeln greifen.
           mvn -B verify sonar:sonar \
             -Dsonar.projectKey=thoser666_JClaw \
             -Dsonar.organization=thoser666 \
