@@ -21,7 +21,7 @@ function Stop-Mock {
                 $script:mockProc.WaitForExit(3000) | Out-Null
             }
         } catch {
-            # Prozess kann bereits beendet sein; Fehler hier absichtlich ignorieren.
+            Write-Verbose "Mock-Prozess konnte nicht beendet werden; Fehler ignoriert."
         }
         $script:mockProc = $null
     }
@@ -103,7 +103,7 @@ function Start-Mock {
                 return
             }
         } catch {
-            # Verbindung wird bis zum Timeout erneut versucht.
+            Write-Verbose "Verbindung zu Port $MockPort noch nicht moeglich; neuer Versuch."
         } finally {
             $client.Close()
         }

@@ -70,7 +70,8 @@ def main():
             self.end_headers()
             self.wfile.write(body)
 
-    HTTPServer(("127.0.0.1", args.port), Handler).serve_forever()  # NOSONAR: lokaler Test-Mock, nur an 127.0.0.1 gebunden
+    # Lokaler Test-Mock: HTTP ist hier gewollt, nur an 127.0.0.1 gebunden.
+    HTTPServer(("127.0.0.1", args.port), Handler).serve_forever()  # NOSONAR
 
 
 if __name__ == "__main__":
